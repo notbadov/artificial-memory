@@ -13,6 +13,11 @@ Who starts the runs is one of three: the OS, the desktop application or nobody (
 schedule, which carries the receipt of the last run (`last-run.json`, written by the entry
 point and read here).
 
+Every function here is given the home it works in (`home`), and none looks the home up: the
+entry point names it once for the whole run (`Path.home()` there), and a test names a
+directory of its own. A function that found the home itself would reach the person's real
+files from any caller that only meant to give it a directory.
+
 Removing the job that started the very run that removes it would end the run, so such a
 command waits in `_AT_EXIT_COMMANDS` until the entry point has written its receipt.
 
@@ -55,8 +60,13 @@ def scheduled_task_name(client_id: str, layout: str = "legacy") -> str:
     return f"Agent Platform Sync ({client_id})"
 
 
-def scheduled_task_receipt_path(client_root: Path | None = None) -> Path:
-    return (client_root or (Path.home() / ".agent-platform" / "client")) / "scheduled-task.json"
+def client_directory(home: Path) -> Path:
+    """Where the client keeps its files in a home: launchers, receipts, who owns the schedule."""
+    return home / ".agent-platform" / "client"
+
+
+def scheduled_task_receipt_path(*, home: Path) -> Path:
+    return client_directory(home) / "scheduled-task.json"
 
 
 def scheduled_task_fingerprint(
@@ -97,15 +107,17 @@ def scheduled_task_is_current(
     client_id: str,
     display_name: str,
     providers: list[str],
-    client_root: Path | None = None,
+    *,
+    home: Path,
 ) -> bool:
-    receipt_path = scheduled_task_receipt_path(client_root)
+    client_root = client_directory(home)
+    receipt_path = scheduled_task_receipt_path(home=home)
     try:
         receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return False
     # The launcher starts the guard that lies next to it before anything else.
-    if not launch_guard_is_current(client_root or Path.home() / ".agent-platform" / "client"):
+    if not launch_guard_is_current(client_root):
         return False
     expected = scheduled_task_fingerprint(script, args, client_id, display_name, providers)
     platform_name = client_platform()
@@ -121,7 +133,7 @@ def scheduled_task_is_current(
     layout = schedule_layout(args)
     if platform_name == "macos":
         label = launch_agent_label(client_id, layout)
-        plist = launch_agent_path(client_id, layout)
+        plist = launch_agent_path(client_id, layout, home=home)
         try:
             source = plist.read_text(encoding="utf-8")
         except OSError:
@@ -143,8 +155,7 @@ def scheduled_task_is_current(
     launcher_files = ["sync-client.vbs"]
     if getattr(args, "control_plane_url", None):
         launcher_files += ["sync-client.ps1", WINDOWS_ARGUMENTS_FILE, "credential.dpapi"]
-    launcher_root = client_root or Path.home() / ".agent-platform" / "client"
-    if not all((launcher_root / name).is_file() for name in launcher_files):
+    if not all((client_root / name).is_file() for name in launcher_files):
         return False
     # schtasks answers in the console's code page, not in UTF-8. Only ASCII words are looked for
     # below, and they read the same in both; a letter that does not decode is replaced. The
@@ -172,19 +183,20 @@ def scheduled_task_report(
     client_id: str,
     display_name: str,
     providers: list[str],
-    client_root: Path | None = None,
+    *,
+    home: Path,
 ) -> dict | None:
     platform_name = client_platform()
     if platform_name not in ("windows", "macos"):
         return None
-    current = scheduled_task_is_current(script, args, client_id, display_name, providers, client_root)
+    current = scheduled_task_is_current(script, args, client_id, display_name, providers, home=home)
     report = {
         "status": "installed" if current else "failed",
         "schemaVersion": SCHEDULED_TASK_SCHEMA_VERSION if current else None,
         "launcher": ("wscript.exe" if platform_name == "windows" else "launchd") if current else None,
         "error": None if current else text("background_check_unconfirmed"),
     }
-    last_run = read_local_run_receipt(client_root or (Path.home() / ".agent-platform" / "client"), client_id)
+    last_run = read_local_run_receipt(client_directory(home), client_id)
     if last_run is not None:
         report["lastRun"] = last_run
     return report
@@ -197,8 +209,8 @@ def launch_agent_label(client_id: str, layout: str = "legacy") -> str:
     return f"ru.notbadov.agent-platform-sync.{suffix}"
 
 
-def launch_agent_path(client_id: str, layout: str = "legacy") -> Path:
-    return Path.home() / "Library" / "LaunchAgents" / (launch_agent_label(client_id, layout) + ".plist")
+def launch_agent_path(client_id: str, layout: str = "legacy", *, home: Path) -> Path:
+    return home / "Library" / "LaunchAgents" / (launch_agent_label(client_id, layout) + ".plist")
 
 
 # What has to happen after everything else in this process: unloading the launchd job, or
@@ -211,14 +223,14 @@ def run_deferred_commands() -> None:
         subprocess.run(_AT_EXIT_COMMANDS.pop(0), capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
 
 
-def retire_legacy_job(client_id: str) -> bool:
+def retire_legacy_job(client_id: str, *, home: Path) -> bool:
     """A terminal connection keeps one job, under the product's name. A job with the earlier name
     for the same computer is removed, on every run, so an interrupted run cannot leave two.
     True when one was found."""
     platform_name = client_platform()
     if platform_name == "macos":
         label = launch_agent_label(client_id)
-        plist = launch_agent_path(client_id)
+        plist = launch_agent_path(client_id, home=home)
         if not plist.is_file() and not plist.is_symlink():
             return False
         plist.unlink()
@@ -238,19 +250,19 @@ def retire_legacy_job(client_id: str) -> bool:
     return False
 
 
-def record_schedule_owner(client_id: str, scheduler: str, client_root: Path | None = None) -> None:
+def record_schedule_owner(client_id: str, scheduler: str, *, home: Path) -> None:
     """Who starts the runs of this computer's connection: "companion" (the desktop application),
     "os" (the hourly job) or "manual". The command-line client reads it to know that the application
     has taken a connection over: on a Mac the two share one Keychain item, so nothing else on
     the computer says whose the connection is now."""
-    path = (client_root or (Path.home() / ".agent-platform" / "client")) / "schedule-owner.json"
+    path = client_directory(home) / "schedule-owner.json"
     try:
         _write_json_atomic(path, {"version": 1, "clientId": client_id, "scheduler": scheduler, "at": iso_now()})
     except OSError:
         pass
 
 
-def retire_terminal_schedule(client_id: str, client_root: Path | None = None) -> bool:
+def retire_terminal_schedule(client_id: str, *, home: Path) -> bool:
     """The desktop application starts this run, so it owns the schedule now. The hourly job of a
     terminal connection for the same computer ends here: the two share one Keychain item on a
     Mac, and the application of any version reaches this line on its first run. True when it
@@ -259,10 +271,10 @@ def retire_terminal_schedule(client_id: str, client_root: Path | None = None) ->
         # On Windows the application disables and deletes the task itself and puts it back when
         # its takeover fails.
         return False
-    client_root = client_root or (Path.home() / ".agent-platform" / "client")
+    client_root = client_directory(home)
     label = launch_agent_label(client_id, "terminal")
-    plist = launch_agent_path(client_id, "terminal")
-    receipt = _read_local_json(scheduled_task_receipt_path(client_root))
+    plist = launch_agent_path(client_id, "terminal", home=home)
+    receipt = _read_local_json(scheduled_task_receipt_path(home=home))
     # The label is derived from the computer's id, so only this connection's job is found; the
     # command-line client's own record (terminal.json) is its to keep or remove.
     if not plist.is_file() and receipt.get("taskName") != label:
@@ -270,21 +282,21 @@ def retire_terminal_schedule(client_id: str, client_root: Path | None = None) ->
     plist.unlink(missing_ok=True)
     subprocess.run(["launchctl", "bootout", f"gui/{os.getuid()}/{label}"], capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
     if receipt.get("taskName") == label:
-        scheduled_task_receipt_path(client_root).unlink(missing_ok=True)
+        scheduled_task_receipt_path(home=home).unlink(missing_ok=True)
         (client_root / "sync-client.sh").unlink(missing_ok=True)
         (client_root / LAUNCH_GUARD_FILE).unlink(missing_ok=True)
     return True
 
 
 def install_scheduled_task(script: Path, args: argparse.Namespace, client_id: str, display_name: str,
-                           providers: list[str], client_root: Path | None = None) -> dict | None:
+                           providers: list[str], *, home: Path) -> dict | None:
     platform_name = client_platform()
     if platform_name not in ("windows", "macos"):
         return None
     command = _scheduled_command(script, args, client_id, display_name, providers)
     rendered = subprocess.list2cmdline(command)
     task_command = rendered
-    client_root = client_root or (Path.home() / ".agent-platform" / "client")
+    client_root = client_directory(home)
     client_root.mkdir(parents=True, exist_ok=True)
     # Before the launcher that starts it, so a launcher never names a guard that is not there.
     write_launch_guard(client_root)
@@ -316,7 +328,7 @@ def install_scheduled_task(script: Path, args: argparse.Namespace, client_id: st
             mode=0o700,
         )
         label = launch_agent_label(client_id, layout)
-        plist = launch_agent_path(client_id, layout)
+        plist = launch_agent_path(client_id, layout, home=home)
         log_root = client_root / "logs"
         log_root.mkdir(parents=True, exist_ok=True)
         os.chmod(log_root, 0o700)
@@ -366,7 +378,7 @@ def install_scheduled_task(script: Path, args: argparse.Namespace, client_id: st
             "launcher": "launchd",
             "updatedAt": datetime.now(UTC).isoformat().replace("+00:00", "Z"),
         }
-        receipt_path = scheduled_task_receipt_path(client_root)
+        receipt_path = scheduled_task_receipt_path(home=home)
         _private_write_text(receipt_path, json.dumps(receipt, ensure_ascii=False, indent=2) + "\n")
         return receipt
     if getattr(args, "control_plane_url", None):
@@ -489,7 +501,7 @@ def install_scheduled_task(script: Path, args: argparse.Namespace, client_id: st
         "launcher": "wscript.exe",
         "updatedAt": datetime.now(UTC).isoformat().replace("+00:00", "Z"),
     }
-    receipt_path = scheduled_task_receipt_path(client_root)
+    receipt_path = scheduled_task_receipt_path(home=home)
     receipt_path.parent.mkdir(parents=True, exist_ok=True)
     temporary_receipt = receipt_path.with_suffix(".tmp")
     temporary_receipt.write_text(json.dumps(receipt, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
@@ -532,23 +544,23 @@ def read_local_run_receipt(root: Path, client_id: str) -> dict | None:
 LOCAL_OUTCOME_CODE = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,63}")
 
 
-def companion_scheduler_report(client_id: str, client_root: Path | None = None) -> dict:
+def companion_scheduler_report(client_id: str, *, home: Path) -> dict:
     """The desktop application owns the schedule; the client keeps no OS scheduler entry.
 
     A second trigger would mean double runs and a keychain read nobody can answer at login.
     """
     report = {"status": "installed", "schemaVersion": SCHEDULED_TASK_SCHEMA_VERSION, "launcher": "companion", "error": None}
-    last_run = read_local_run_receipt(client_root or (Path.home() / ".agent-platform" / "client"), client_id)
+    last_run = read_local_run_receipt(client_directory(home), client_id)
     if last_run is not None:
         report["lastRun"] = last_run
     return report
 
 
-def manual_scheduler_report(client_id: str, client_root: Path | None = None) -> dict:
+def manual_scheduler_report(client_id: str, *, home: Path) -> dict:
     """The person turned the background schedule off in the command-line client and starts every
     run there. The run neither installs an OS scheduler entry nor reports one it does not have."""
     report = {"status": "installed", "schemaVersion": SCHEDULED_TASK_SCHEMA_VERSION, "launcher": "manual", "error": None}
-    last_run = read_local_run_receipt(client_root or (Path.home() / ".agent-platform" / "client"), client_id)
+    last_run = read_local_run_receipt(client_directory(home), client_id)
     if last_run is not None:
         report["lastRun"] = last_run
     return report
@@ -560,19 +572,21 @@ def ensure_scheduled_task(
     client_id: str,
     display_name: str,
     providers: list[str],
+    *,
+    home: Path,
 ) -> dict | None:
     if client_platform() not in ("windows", "macos") or getattr(args, "check_only", False):
         return None
-    record_schedule_owner(client_id, getattr(args, "scheduler", "os"))
+    record_schedule_owner(client_id, getattr(args, "scheduler", "os"), home=home)
     if getattr(args, "scheduler", "os") == "companion":
-        retire_terminal_schedule(client_id)
-        remove_launch_guard_without_launcher(Path.home() / ".agent-platform" / "client")
-        return companion_scheduler_report(client_id)
+        retire_terminal_schedule(client_id, home=home)
+        remove_launch_guard_without_launcher(client_directory(home))
+        return companion_scheduler_report(client_id, home=home)
     if getattr(args, "scheduler", "os") == "manual":
-        remove_launch_guard_without_launcher(Path.home() / ".agent-platform" / "client")
-        return manual_scheduler_report(client_id)
-    if not scheduled_task_is_current(script, args, client_id, display_name, providers):
-        install_scheduled_task(script, args, client_id, display_name, providers)
+        remove_launch_guard_without_launcher(client_directory(home))
+        return manual_scheduler_report(client_id, home=home)
+    if not scheduled_task_is_current(script, args, client_id, display_name, providers, home=home):
+        install_scheduled_task(script, args, client_id, display_name, providers, home=home)
     if schedule_layout(args) == "terminal":
-        retire_legacy_job(client_id)
-    return scheduled_task_report(script, args, client_id, display_name, providers)
+        retire_legacy_job(client_id, home=home)
+    return scheduled_task_report(script, args, client_id, display_name, providers, home=home)

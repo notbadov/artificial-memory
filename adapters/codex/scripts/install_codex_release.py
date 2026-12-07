@@ -52,6 +52,7 @@ from agent_platform_core.managed_skills import (
     reconcile_skills,
     recorded_from_receipt,
 )
+from agent_platform_core.hook_interpreter import interpreter
 from agent_platform_core.skill_delivery import (
     RETIRED_POLICY_BLOCK_IDS,
     delivered_policies,
@@ -81,6 +82,9 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--skill-delivery-manifest", type=Path)
     parser.add_argument("--skill-backup-root", type=Path, default=default_backup_root("codex"))
+    # The interpreter the platform's hooks start their scripts with: the managed client's own,
+    # which has the packages of the agent's identity (agent_platform_core.hook_interpreter).
+    parser.add_argument("--python", default=sys.executable)
     return parser.parse_args()
 
 
@@ -164,6 +168,7 @@ def install_shared_policy(
     external_state: dict,
     delivery: dict,
     backup_root: Path,
+    python: str | None = None,
 ) -> tuple[dict, list[dict]]:
     platform_root = platform_root_from_manifest(bundle_root, manifest)
     shared_root = platform_root / "shared"
@@ -241,7 +246,7 @@ def install_shared_policy(
         if skill is not None and not (codex_root / "skills" / skill / "SKILL.md").is_file():
             remove_hooks(hook_file, codex_root / "hooks.json")
             continue
-        install_hooks(hook_file, codex_root / "hooks.json")
+        install_hooks(hook_file, codex_root / "hooks.json", python)
 
     for profile_file in sorted((adapter_root / "profiles").glob("*.config.toml")):
         install_profile(profile_file, codex_root / profile_file.name)
@@ -260,13 +265,14 @@ def main() -> None:
         migrated_memory_alias = migrate_memory_server_config(codex_root / "config.toml")
 
         platform_root = platform_root_from_manifest(bundle_root, manifest)
+        hook_python = interpreter(args.python)
         external_registry, external_state = load_external_skill_state(
             platform_root, args.external_skill_state_manifest
         )
         delivery = load_skill_delivery_manifest(args.skill_delivery_manifest)
         skills, reconciliation = install_shared_policy(
             bundle_root, codex_root, manifest, external_registry, external_state, delivery,
-            args.skill_backup_root.expanduser(),
+            args.skill_backup_root.expanduser(), hook_python,
         )
         registry_ids = {item["id"] for item in external_registry["skills"]}
         managed_external = sorted(identifier for identifier in skills["managed"] if identifier in registry_ids)
@@ -296,6 +302,8 @@ def main() -> None:
             "managed_external_skill_digests": {identifier: skills["managed"][identifier] for identifier in managed_external},
             "external_skill_state_source": external_state["source"],
             "external_skill_registry_digest": external_skill_registry_digest(external_registry),
+            # The interpreter the hooks name: a client with another one installs them again.
+            "hook_python": hook_python,
         }
         atomic_write_text(
             codex_root / "agent-platform-install.json",

@@ -10,8 +10,11 @@ The command that ends a connection is here too (`disconnect`, `remove_local_acce
 service is told first; what is on the computer goes whether or not it could be told, and the
 hourly job with it, under either of its names.
 
+Beyond the access, everything else the platform put into the apps goes too (sync_footprint.py):
+its rules, skills, hooks, programs and records, by the marks and records its installers left.
+
 This file is a part of `sync_client.py`, the entry point. Of the client it imports the base,
-the instruction rules, the launchers and the schedule; the installer of managed servers, which
+the instruction rules, the launchers, the schedule, the work dispatchers and the footprint; the installer of managed servers, which
 an installed client has next to it and a release under tools/, and the identity of the app
 agents are imported where they are used.
 """
@@ -26,6 +29,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from sync_agent_work import stop_agent_work
+from sync_footprint import claude_desktop_configs as _claude_desktop_configs, remove_platform_footprint
 from sync_base import _read_local_json, release_transport, windows_system_tool
 from sync_launchers import SCHEDULE_LAYOUTS
 from sync_messages import text
@@ -35,12 +40,18 @@ from sync_schedule import launch_agent_label, scheduled_task_name
 # Config entries that reach an organization from this computer: the platform's own channels,
 # their older names, and the organization's managed servers recorded in the ownership state.
 ACCESS_CONFIG_KEYS = ("agent-platform-collaboration", "agentMemory", "projectContext", "codexMemory", "codexmemory")
-# What stays on the computer belongs to no organization: the platform's skills, the verified
-# releases and the interpreter. What goes is every key, credential and copy of organization data.
-ACCESS_DIRECTORIES = ("agents", "organization-skills", "context-passports", "onboarding")
+ANTIGRAVITY_ACCESS_CONFIG_KEYS = (*ACCESS_CONFIG_KEYS, "c", "m", "p")
+# What stays on the computer belongs to no organization: the client, the verified releases and
+# the interpreter. What goes is every key, credential and copy of organization data, and the
+# state the platform's hooks kept (learning-loop, work-sessions). The skills, rules and hooks
+# the platform put into the apps go too (sync_footprint.py), before these records of them.
+ACCESS_DIRECTORIES = ("agents", "organization-skills", "context-passports", "onboarding", "projects",
+                      "learning-loop", "work-sessions", "usage")
 ACCESS_CLIENT_FILES = (
     "managed-mcp-state.json", "managed-mcp-mirror.json", "kimi-app-agent-channels.json",
     "mirrored-apps.json", "last-run.json", "client-recovery.json",
+    # Desktop Companion's record of its last failure before a run started.
+    "companion-failure.json",
 )
 # What belongs to one connection by its computer id: its credential for the OS schedule, the
 # command-line client's record of it, and the note of who starts its runs. A computer can hold a
@@ -246,6 +257,29 @@ def _is_bridge_entry(entry: object, provider: str) -> bool:
     return named and any(Path(word).name == "mcp_bridge.py" for word in words)
 
 
+def kiro_mcp_config(home: Path, provider: str) -> Path:
+    scope = "crew" if provider == "kiro-crew" else "settings"
+    return home / ".kiro" / scope / "mcp.json"
+
+
+def remove_kiro_access(home: Path, provider: str) -> bool:
+    from install_managed_mcp_servers import atomic_write
+
+    path = kiro_mcp_config(home, provider)
+    if not path.is_file():
+        return False
+    value = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(value, dict) or not isinstance(value.get("mcpServers", {}), dict):
+        raise ValueError("invalid Kiro MCP configuration")
+    servers = value.get("mcpServers", {})
+    ours = {key for key in ACCESS_CONFIG_KEYS if _is_bridge_entry(servers.get(key), provider)}
+    if not ours:
+        return False
+    value["mcpServers"] = {key: entry for key, entry in servers.items() if key not in ours}
+    atomic_write(path, json.dumps(value, ensure_ascii=False, indent=2) + "\n")
+    return True
+
+
 # The words of a PowerShell call, the form of a Cursor hook command on Windows.
 _POWERSHELL_WORD = re.compile(r"'((?:[^']|'')*)'|\"([^\"]*)\"|(\S+)")
 
@@ -274,6 +308,18 @@ def is_cursor_platform_hook(entry: object, cursor_root: Path, windows: bool | No
         return False
     ours = PurePosixPath(str(cursor_root)) / "agent-platform" / "scripts"
     return any(PurePosixPath(word).parent == ours for word in words)
+
+
+def remove_zcode_hooks(zcode_root: Path) -> bool:
+    """Take the platform's work-session hooks out of ~/.zcode/cli/config.json, when the
+    platform's receipt (~/.zcode/agent-platform/install.json) says it installed them. Every
+    other entry, group and key of the file stays as it was, and hooks.enabled goes back to the
+    person's value; a config.json the platform does not understand raises ValueError and is
+    left alone. True when changed."""
+
+    from sync_zcode_hooks import remove_platform_hooks
+
+    return remove_platform_hooks(zcode_root)
 
 
 def remove_cursor_hooks(cursor_root: Path) -> bool:
@@ -336,22 +382,61 @@ def remove_cursor_access(cursor_root: Path, managed: set[str]) -> bool:
     return bool(ours)
 
 
-def _claude_desktop_configs(home: Path) -> list[Path]:
-    return [home / "Library/Application Support/Claude/claude_desktop_config.json",
-            home / "AppData/Roaming/Claude/claude_desktop_config.json",
-            home / ".config/Claude/claude_desktop_config.json"]
+def remove_antigravity_access(config_root: Path) -> bool:
+    """Take the channels of Antigravity's agent out of the platform's plugin there
+    (~/.gemini/config/plugins/artificial-memory/mcp_config.json). True when changed. The plugin
+    itself goes with the footprint (sync_footprint.py, antigravity-plugin)."""
+
+    from install_managed_mcp_servers import atomic_write
+
+    path = config_root / "plugins" / "artificial-memory" / "mcp_config.json"
+    if not path.is_file():
+        return False
+    value = json.loads(path.read_text(encoding="utf-8") or "{}")
+    servers = value.get("mcpServers") if isinstance(value, dict) else None
+    if not isinstance(servers, dict):
+        return False
+    ours = sorted(key for key in ANTIGRAVITY_ACCESS_CONFIG_KEYS if _is_bridge_entry(servers.get(key), "antigravity"))
+    for key in ours:
+        del servers[key]
+    if ours:
+        atomic_write(path, json.dumps(value, ensure_ascii=False, indent=2) + "\n")
+    return bool(ours)
 
 
-def remove_local_access(args: argparse.Namespace, home: Path | None = None) -> dict:
-    """Take this computer's access to its organization out of every app on it.
+def remove_zcode_access(zcode_root: Path) -> bool:
+    """Take the channels of ZCode's agent out of its config.json
+    (~/.zcode/cli/config.json, the servers under the nested mcp.servers). True when changed.
+    The hooks, skills and rules go with the adapter's uninstall (sync_footprint, zcode-*)."""
 
-    This is how a connected computer leaves, and so can join another account.
+    from install_managed_mcp_servers import atomic_write
+
+    path = zcode_root / "cli" / "config.json"
+    if not path.is_file():
+        return False
+    value = json.loads(path.read_text(encoding="utf-8") or "{}")
+    servers = value.get("mcp", {}).get("servers") if isinstance(value, dict) else None
+    if not isinstance(servers, dict):
+        return False
+    ours = sorted(key for key in ACCESS_CONFIG_KEYS if _is_bridge_entry(servers.get(key), "zcode"))
+    for key in ours:
+        del servers[key]
+    if ours:
+        atomic_write(path, json.dumps(value, ensure_ascii=False, indent=2) + "\n")
+    return bool(ours)
+
+
+def remove_config_access(args: argparse.Namespace, home: Path | None = None, *, keep_apps: tuple[str, ...] = ()) -> dict:
+    """Take the entries of the platform's channels and of the organization's managed servers out
+    of the configs of every app in the apps' own homes.
+
     Every entry removed here is one this client wrote: the platform's channels and the managed
     servers named in its own ownership state. Anything else in an app's config is left exactly
     as it was. A config that cannot be read or rewritten safely is reported and not touched.
+    Used when a computer leaves, and when it moves to the scope of selected projects
+    (sync_activation.py), where these entries live in the selected folders instead.
     """
 
-    import shutil
     import tomllib
     from install_managed_mcp_servers import atomic_write, remove_codex_server
 
@@ -390,6 +475,8 @@ def remove_local_access(args: argparse.Namespace, home: Path | None = None) -> d
             if not isinstance(servers, dict):
                 continue
             present = sorted((keys_of(app) if app in ("claude", "opencode") else keys) & set(servers))
+            if app in keep_apps:
+                present = [key for key in present if not _is_bridge_entry(servers[key], app)]
             if present:
                 for key in present:
                     del servers[key]
@@ -422,15 +509,80 @@ def remove_local_access(args: argparse.Namespace, home: Path | None = None) -> d
                 report["cleaned"].append("cursor")
         except (OSError, ValueError):
             report["left"].append("cursor")
+    try:
+        if remove_antigravity_access(home / ".gemini" / "config"):
+            report["cleaned"].append("antigravity")
+    except (OSError, ValueError):
+        report["left"].append("antigravity")
+    try:
+        if "zcode" not in keep_apps and remove_zcode_access(home / ".zcode"):
+            report["cleaned"].append("zcode")
+    except (OSError, ValueError):
+        report["left"].append("zcode")
+    for app in ("kiro", "kiro-crew"):
+        if app in keep_apps:
+            continue
+        try:
+            if remove_kiro_access(home, app):
+                report["cleaned"].append(app)
+        except (OSError, ValueError):
+            report["left"].append(app)
+            # Keep the Crew override while the shared config could still hold a bridge.
+            if app == "kiro":
+                break
+    try:
+        from deepseek_mcp import remove_deepseek_access
+
+        if remove_deepseek_access(home):
+            report["cleaned"].append("deepseek")
+    except (OSError, ValueError):
+        report["left"].append("deepseek")
+    return {key: sorted(set(value)) for key, value in report.items()}
+
+
+def remove_local_access(args: argparse.Namespace, home: Path | None = None) -> dict:
+    """Take this computer's access to its organization out of every app on it.
+
+    This is how a connected computer leaves, and so can join another account: the entries of
+    the platform's channels and servers (remove_config_access), Cursor's hooks, the instruction
+    rules, everything else the footprint declares (sync_footprint.py: the apps' homes, the
+    selected project folders and the private home they were given the platform from), the
+    dispatchers, and every key, credential and copy of organization data under the person's home.
+    """
+
+    import shutil
+
+    home = home or Path.home()
+    client_root = home / ".agent-platform" / "client"
+    report: dict[str, list[str]] = {key: list(value) for key, value in remove_config_access(args, home).items()}
+    report.setdefault("removed", [])
+    cursor_root = home / ".cursor"
     if cursor_root.is_dir():
         try:
             if remove_cursor_hooks(cursor_root):
                 report["removed"].append("cursor-hooks")
         except (OSError, ValueError):
             report["left"].append("cursor-hooks")
+    zcode_root = home / ".zcode"
+    if zcode_root.is_dir():
+        try:
+            if remove_zcode_hooks(zcode_root):
+                report["removed"].append("zcode-hooks")
+        except (OSError, ValueError):
+            report["left"].append("zcode-hooks")
 
     if remove_instruction_rules(args, home):
         report["removed"].append("instruction-rules")
+    # Everything else the platform put into the apps and project folders, while the records that
+    # say what is its own are still here: the selected folders and the private home they were
+    # given the platform from among them.
+    footprint = remove_platform_footprint(args, home)
+    report["removed"] += footprint["removed"]
+    report["left"] += footprint["left"]
+    report["backedUp"] = footprint["backedUp"]
+    # The dispatchers of the apps go before their agents' keys.
+    if stop_agent_work(args.client_id, home):
+        report["removed"].append("agent-work")
     for name in ACCESS_DIRECTORIES:
         path = home / ".agent-platform" / name
         if path.is_dir():
@@ -473,6 +625,9 @@ def disconnect(args: argparse.Namespace, home: Path | None = None) -> int:
     if not args.client_id or not args.control_plane_url:
         raise SystemExit(text("disconnect_arguments_required"))
     notified = False
+    # Before the service is told: told, it ends the sessions of the app agents, and a dispatcher
+    # stopped after that could not complete the run of its task, which would read as running.
+    stop_agent_work(args.client_id, home)
     token = args.client_token
     if token:
         try:

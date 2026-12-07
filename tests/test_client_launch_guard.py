@@ -173,7 +173,7 @@ class LauncherCase(unittest.TestCase):
             if self_check_limit is not None:
                 stack.enter_context(patch.dict(guard, {"CLIENT_RUNTIME_PROBE_TIMEOUT_SECONDS": self_check_limit}))
             sync.install_scheduled_task(self.client / ENTRY, self.arguments(), CLIENT_ID, "Test computer",
-                                        ["codex"], self.client)
+                                        ["codex"], home=self.home)
         return self.client / ("sync-client.sh" if platform == "macos" else "sync-client.ps1")
 
     def stub(self, directory: Path, role: str, check: str = "ok", exit_code: int = 0) -> None:
@@ -867,7 +867,7 @@ class LauncherTextTests(LauncherCase):
         self.assertFalse(sync.launch_guard_is_current(self.client))
         # Whatever else the receipt of the job says, a job without its guard is not current.
         current = inspect.getsource(sync.scheduled_task_is_current)
-        self.assertIn("    if not launch_guard_is_current(client_root or Path.home() / \".agent-platform\" / \"client\"):\n"
+        self.assertIn("    if not launch_guard_is_current(client_root):\n"
                       "        return False\n", current)
         self.assertEqual((sync.MACOS_LAUNCHER_REVISION, sync.WINDOWS_LAUNCHER_REVISION), (6, 9))
 
@@ -934,7 +934,8 @@ class WindowsScheduleTests(LauncherCase):
                     "client_platform": lambda: "windows", "protect_windows_token": self.seal, **changed}))
             stack.enter_context(patch.object(sync.Path, "home", return_value=self.home))
             stack.enter_context(patch.object(sync.subprocess, "run", self.schtasks))
-            return sync.ensure_scheduled_task(self.client / ENTRY, self.arguments(), CLIENT_ID, "Test computer", ["codex"])
+            return sync.ensure_scheduled_task(self.client / ENTRY, self.arguments(), CLIENT_ID, "Test computer", ["codex"],
+                                              home=self.home)
 
     def written(self) -> dict[str, tuple[int, bytes]]:
         """When each file of the task was written, and what it holds."""
@@ -1011,7 +1012,8 @@ class WindowsScheduleTests(LauncherCase):
                     stack.enter_context(patch.dict(function.__globals__, {"client_platform": lambda: "windows"}))
                 stack.enter_context(patch.object(sync.Path, "home", return_value=self.home))
                 stack.enter_context(patch.object(sync.subprocess, "run", self.schtasks))
-                return sync.ensure_scheduled_task(self.client / ENTRY, arguments, CLIENT_ID, "Test computer", ["codex"])
+                return sync.ensure_scheduled_task(self.client / ENTRY, arguments, CLIENT_ID, "Test computer", ["codex"],
+                                                  home=self.home)
 
         self.assertEqual((run_once()["status"], self.created()), ("installed", 1))
         self.assertFalse((self.client / "sync-client.ps1").exists())

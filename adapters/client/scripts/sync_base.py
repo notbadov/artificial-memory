@@ -14,7 +14,8 @@ import os
 import platform
 import tempfile
 from datetime import UTC, datetime
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+from typing import NamedTuple
 
 from sync_launch_guard import replace_busy
 
@@ -70,6 +71,18 @@ def read_receipt(root: Path) -> dict:
     return value if isinstance(value, dict) else {}
 
 
+def skill_digest(path: Path) -> str:
+    """agent_platform_core.managed_skills.skill_digest, word for word (a test holds them equal):
+    the client carries no copy of that package."""
+    ignored_names, ignored_suffixes = {"__pycache__", ".DS_Store"}, {".pyc", ".pyo"}
+    entries: list[tuple[str, str]] = []
+    for item in sorted(path.rglob("*"), key=lambda candidate: PurePosixPath(candidate.relative_to(path).as_posix()).parts):
+        relative = item.relative_to(path)
+        if item.is_file() and not (any(part in ignored_names for part in relative.parts) or relative.suffix in ignored_suffixes):
+            entries.append((relative.as_posix(), hashlib.sha256(item.read_bytes()).hexdigest()))
+    return hashlib.sha256(json.dumps(entries, separators=(",", ":")).encode("utf-8")).hexdigest()
+
+
 def skills_digest(receipt: dict) -> str:
     skills = receipt.get("skills")
     normalized = sorted(item for item in skills if isinstance(item, str)) if isinstance(skills, list) else []
@@ -119,6 +132,73 @@ def _read_local_json(path: Path) -> dict:
     except (OSError, ValueError):
         return {}
     return value if isinstance(value, dict) else {}
+
+
+class AppHomes(NamedTuple):
+    """Where this run installs the platform into each app.
+
+    In the scope of every project these are the apps' own homes, so every session of an app has
+    the platform. In the scope of selected projects (sync_activation.py) they are the private home
+    no app reads, and the platform reaches an app only through the selected folders. The arguments
+    of a run (`--codex-root` and the others) always name the apps' own homes: they are what the
+    hourly job is written with, and what the folders of the person's projects are looked up in."""
+
+    codex_root: Path
+    claude_root: Path
+    claude_config: Path
+    opencode_root: Path
+    kimi_home: Path
+    cursor_root: Path
+    # Antigravity's customization root, ~/.gemini/config (the platform's plugin is in it).
+    antigravity_root: Path
+    # ZCode's user configuration root, ~/.zcode (skills, AGENTS.md, cli/config.json).
+    zcode_root: Path
+    # The client's own records of what it wrote into these homes (managed servers, Kimi's files,
+    # the apps that follow the release).
+    client_state: Path
+    staged: bool
+
+
+def person_app_homes(args: argparse.Namespace | None = None, home: Path | None = None) -> AppHomes:
+    """The apps' own homes, as the arguments of the run name them."""
+    home = home or Path.home()
+    configured = os.environ.get("KIMI_CODE_HOME")
+    kimi = Path(configured).expanduser() if configured and home == Path.home() else home / ".kimi-code"
+    return AppHomes(
+        codex_root=getattr(args, "codex_root", None) or home / ".codex",
+        claude_root=getattr(args, "claude_root", None) or home / ".claude",
+        claude_config=getattr(args, "claude_config", None) or home / ".claude.json",
+        opencode_root=home / ".config" / "opencode", kimi_home=kimi, cursor_root=home / ".cursor",
+        antigravity_root=home / ".gemini" / "config", zcode_root=home / ".zcode",
+        client_state=home / ".agent-platform" / "client", staged=False,
+    )
+
+
+def app_homes(args: argparse.Namespace | None = None) -> AppHomes:
+    """Where this run installs: the private home of the selected scope when the run entered it
+    (`args.activation_home`), the apps' own homes otherwise."""
+    staged = getattr(args, "activation_home", None) if args is not None else None
+    if staged is None:
+        return person_app_homes(args)
+    return AppHomes(
+        codex_root=staged / ".codex", claude_root=staged / ".claude", claude_config=staged / ".claude.json",
+        opencode_root=staged / ".config" / "opencode", kimi_home=staged / ".kimi-code", cursor_root=staged / ".cursor",
+        antigravity_root=staged / ".gemini" / "config", zcode_root=staged / ".zcode", client_state=staged / "client", staged=True,
+    )
+
+
+def app_root(args: argparse.Namespace, provider: str) -> Path:
+    """The home of Codex or Claude Code this run installs the release into."""
+    homes = app_homes(args)
+    return homes.codex_root if provider == "codex" else homes.claude_root
+
+
+def antigravity_is_installed(home: Path | None = None) -> bool:
+    """Antigravity and Antigravity IDE keep their homes in ~/.gemini/antigravity and
+    ~/.gemini/antigravity-ide and share ~/.gemini/config; either home is the app on this
+    computer. Gemini CLI alone (~/.gemini without them) is not Antigravity."""
+    gemini = (home or Path.home()) / ".gemini"
+    return (gemini / "antigravity").is_dir() or (gemini / "antigravity-ide").is_dir()
 
 
 def app_chosen(desired: dict, app: str) -> bool:

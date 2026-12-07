@@ -750,10 +750,21 @@ class ManagedClientRuntimeTests(unittest.TestCase):
         self.assertIn("guard_failed", self.sync.LAUNCHER_EVENTS)
 
     def test_control_plane_release_gate_requires_every_managed_client_file(self) -> None:
+        """Every managed file is required by the gate, but those an earlier release lacks: a
+        computer returns to an earlier approved release, and that release installs the files
+        it declares. 2026-10-26: wake_channel.py, gated when it was added, refused every
+        earlier release (the released generations are checked against this set in the tests
+        of the client generations)."""
+        runtime_files = self.sync.runtime_files()
+        later = {runtime_files[name] for name in self.sync.MANAGED_CLIENT_FILES_AFTER_RELEASED}
         source = (ROOT / "adapters" / "client" / "scripts" / "control_plane_sync.py").read_text(encoding="utf-8")
         for relative in (f"adapters/client/scripts/{self.sync.MANAGED_CLIENT_ENTRY}",
                          *self.sync.MANAGED_CLIENT_MODULES.values(), *self.sync.MANAGED_CLIENT_TOOLS.values()):
-            self.assertIn(f'"{relative}"', source)
+            with self.subTest(relative=relative):
+                if relative in later:
+                    self.assertNotIn(f'"{relative}"', source)
+                else:
+                    self.assertIn(f'"{relative}"', source)
 
     def test_launcher_revisions_force_scheduler_reinstall(self) -> None:
         # Installed launchers without the restore preamble must be rewritten on the next run.

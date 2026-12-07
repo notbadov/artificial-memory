@@ -18,7 +18,7 @@ import re
 import subprocess
 from pathlib import Path
 
-from cli_host import (Host, Refusal, client_root, managed_script, platform_root, read_object, remove_file,
+from cli_host import (ENROLLMENT_APPS, Host, Refusal, client_root, managed_script, platform_root, read_object, remove_file,
                       windows_system_tool)
 from cli_messages import language, text
 
@@ -89,6 +89,8 @@ def sync_arguments(host: Host, record: dict, trust: Path) -> list[str]:
 RELEASE_TOO_OLD = "release_without_terminal_schedule"
 # The approved release knows no Cursor, and Cursor is the only app chosen (companion_install.py).
 RELEASE_WITHOUT_CURSOR = "release_without_cursor"
+RELEASE_WITHOUT_ANTIGRAVITY = "release_without_antigravity"
+RELEASE_WITHOUT_ZCODE = "release_without_zcode"
 
 # What the managed client names when the client of the approved release does not start here:
 # its repair failed, or the release was refused on this computer after failing twice.
@@ -123,12 +125,16 @@ def run_sync(host: Host, record: dict, token: str, *, repair: bool = False) -> d
     trust = client_root(host) / "release-trust.json"
     script = managed_script(host)
     capabilities = engine_capabilities(host)
-    # An installed client from before Cursor stops on its name. It serves the other chosen apps
-    # (no reinstallation on every sync) and gets Cursor with the release that knows it; Cursor
-    # alone needs the approved release's client, through the installer (companion_install.py).
-    knows_the_apps = "cursor" not in record["providers"] or "cursorApp" in capabilities
-    if not knows_the_apps and len(record["providers"]) > 1:
-        record = {**record, "providers": [app for app in record["providers"] if app != "cursor"]}
+    # Releases that support terminal scheduling already support the initial appProviders group.
+    # Later adapters declare a separate capability before they can receive that provider name.
+    unknown = {
+        app["id"] for app in ENROLLMENT_APPS
+        if app["id"] in record["providers"] and app["capability"] not in (None, "appProviders")
+        and app["capability"] not in capabilities
+    }
+    knows_the_apps = not unknown
+    if unknown and len(set(record["providers"]) - unknown) > 0:
+        record = {**record, "providers": [app for app in record["providers"] if app not in unknown]}
         knows_the_apps = True
     arguments = sync_arguments(host, record, trust)
     if repair:
@@ -143,6 +149,12 @@ def run_sync(host: Host, record: dict, token: str, *, repair: bool = False) -> d
             return {"status": "failed", "stage": RELEASE_TOO_OLD, "message": text("release_too_old_later")}
         if outcome.get("detail") == RELEASE_WITHOUT_CURSOR:
             return {"status": "failed", "stage": RELEASE_WITHOUT_CURSOR, "message": text("release_without_cursor_later")}
+        if outcome.get("detail") == RELEASE_WITHOUT_ANTIGRAVITY:
+            return {"status": "failed", "stage": RELEASE_WITHOUT_ANTIGRAVITY,
+                    "message": text("release_without_antigravity_later")}
+        if outcome.get("detail") == RELEASE_WITHOUT_ZCODE:
+            return {"status": "failed", "stage": RELEASE_WITHOUT_ZCODE,
+                    "message": text("release_without_zcode_later")}
         # The installer passes on the last line the managed client printed.
         try:
             detail = json.loads(outcome.get("detail") or "")
@@ -158,6 +170,25 @@ def run_sync(host: Host, record: dict, token: str, *, repair: bool = False) -> d
     if result.returncode == 0:
         return {"status": "ok"}
     return failed_sync(outcome, "start")
+
+
+def connection_check(host: Host) -> dict | None:
+    """Whether each AI app here reaches tasks, memory and project context, as the managed client
+    finds it (`--check-connection`, sync_connection_check.py) and the desktop application asks
+    it. No credential: every app speaks as its own agent through its bridge.
+
+    None: the installed client cannot check yet. An empty dict: it did not answer with a check."""
+    script = managed_script(host)
+    if "connectionCheck" not in engine_capabilities(host):
+        return None
+    try:
+        result = run_engine(host, script, ["--check-connection"])
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    check = last_json_line(result.stdout)
+    if not isinstance(check.get("checkedAt"), str) or not isinstance(check.get("apps"), list):
+        return {}
+    return check
 
 
 class SyncLock:

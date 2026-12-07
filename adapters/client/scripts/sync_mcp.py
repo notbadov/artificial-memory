@@ -22,7 +22,8 @@ import sys
 import tomllib
 from pathlib import Path
 
-from sync_base import _read_local_json, app_chosen, installer_accepts, note_app_failure, release_transport, required_client_token
+from sync_base import (_read_local_json, antigravity_is_installed, app_chosen, app_homes, installer_accepts, note_app_failure, person_app_homes,
+                       release_transport, required_client_token)
 from sync_consents import servers_the_owner_agreed_to
 from sync_codex_versions import managed_servers_for_codex
 
@@ -120,9 +121,9 @@ def project_context_token_from_claude(path: Path) -> str | None:
 def project_context_provider_tokens(args: argparse.Namespace, providers: list[str]) -> dict[str, str | None]:
     return {
         provider: (
-            project_context_token_from_codex(args.codex_root / "config.toml")
+            project_context_token_from_codex(app_homes(args).codex_root / "config.toml")
             if provider == "codex"
-            else project_context_token_from_claude(args.claude_config)
+            else project_context_token_from_claude(app_homes(args).claude_config)
         )
         for provider in providers
     }
@@ -155,9 +156,9 @@ def project_context_url_from_claude(path: Path) -> str | None:
 def project_context_provider_urls(args: argparse.Namespace, providers: list[str]) -> dict[str, str | None]:
     return {
         provider: (
-            project_context_url_from_codex(args.codex_root / "config.toml")
+            project_context_url_from_codex(app_homes(args).codex_root / "config.toml")
             if provider == "codex"
-            else project_context_url_from_claude(args.claude_config)
+            else project_context_url_from_claude(app_homes(args).claude_config)
         )
         for provider in providers
     }
@@ -194,9 +195,9 @@ def agent_memory_token_from_claude(path: Path) -> str | None:
 def agent_memory_provider_tokens(args: argparse.Namespace, providers: list[str]) -> dict[str, str | None]:
     return {
         provider: (
-            agent_memory_token_from_codex(args.codex_root / "config.toml")
+            agent_memory_token_from_codex(app_homes(args).codex_root / "config.toml")
             if provider == "codex"
-            else agent_memory_token_from_claude(args.claude_config)
+            else agent_memory_token_from_claude(app_homes(args).claude_config)
         )
         for provider in providers
     }
@@ -233,9 +234,9 @@ def agent_memory_url_from_claude(path: Path) -> str | None:
 def agent_memory_provider_urls(args: argparse.Namespace, providers: list[str]) -> dict[str, str | None]:
     return {
         provider: (
-            agent_memory_url_from_codex(args.codex_root / "config.toml")
+            agent_memory_url_from_codex(app_homes(args).codex_root / "config.toml")
             if provider == "codex"
-            else agent_memory_url_from_claude(args.claude_config)
+            else agent_memory_url_from_claude(app_homes(args).claude_config)
         )
         for provider in providers
     }
@@ -300,8 +301,8 @@ def configure_project_context(
     command = [
         sys.executable, str(resolve_project_context_installer(platform_root, args)),
         "--url", url,
-        "--codex-config", str(args.codex_root / "config.toml"),
-        "--claude-config", str(args.claude_config),
+        "--codex-config", str(app_homes(args).codex_root / "config.toml"),
+        "--claude-config", str(app_homes(args).claude_config),
     ]
     command.append("--skip-endpoint-check")  # already authenticated with redirects disabled in v1 preflight
     for provider in providers:
@@ -394,8 +395,8 @@ def configure_agent_memory(
         sys.executable, str(resolve_agent_memory_installer(platform_root, args)),
         "--url", credential["url"],
         "--organization", credential["organizationId"],
-        "--codex-config", str(args.codex_root / "config.toml"),
-        "--claude-config", str(args.claude_config),
+        "--codex-config", str(app_homes(args).codex_root / "config.toml"),
+        "--claude-config", str(app_homes(args).claude_config),
     ]
     command.append("--skip-endpoint-check")  # already authenticated with redirects disabled in preflight
     for provider in providers:
@@ -428,11 +429,25 @@ def configure_managed_mcp_servers(
     servers = desired.get("mcpServers")
     if not isinstance(servers, list):
         raise SystemExit("Control Plane returned invalid managed MCP desired state")
+    installer = platform_root / "tools" / "install_managed_mcp_servers.py"
+    homes = app_homes(args)
+    antigravity_supported = installer_accepts(installer, "--antigravity-root")
+    antigravity_chosen = app_chosen(desired, "antigravity") and antigravity_is_installed()
     credentials: dict[str, str] = {}
+    ready = []
     for server in servers:
         if not isinstance(server, dict) or not isinstance(server.get("targetProviders"), list):
             raise SystemExit("Control Plane returned invalid managed MCP desired state")
-        targets = [provider for provider in providers if provider in server["targetProviders"]]
+        server_targets = server["targetProviders"]
+        if "antigravity" in server_targets and not (antigravity_supported and antigravity_chosen):
+            server_targets = [provider for provider in server_targets if provider != "antigravity"]
+            if not server_targets:
+                continue
+            server = {**server, "targetProviders": server_targets}
+        ready.append(server)
+        targets = [provider for provider in providers if provider in server_targets and provider != "antigravity"]
+        if "antigravity" in server_targets and not homes.staged:
+            targets.append("antigravity")
         if server.get("authType") == "bearer" and server.get("enabled") and targets:
             credentials[server["id"]] = fetch_managed_mcp_credential(
                 args, client_id, server, targets[0],
@@ -440,32 +455,52 @@ def configure_managed_mcp_servers(
     manifest_path = temporary / "managed-mcp-manifest.json"
     credential_path = temporary / "managed-mcp-credentials.json"
     # Tools run without asking only where the owner of this computer agreed to it.
-    servers = servers_the_owner_agreed_to(servers)
+    requested = ready
+    servers = servers_the_owner_agreed_to(requested)
+    accepted = {server["id"] for server in servers}
+    waiting = [{"id": item["id"], "configKey": item["configKey"], "status": "authorization_required",
+                "providers": [], "revision": item["revision"],
+                "checks": {p: "consent_required" for p in item["targetProviders"] if p in providers or p == "antigravity"}}
+               for item in requested if item["id"] not in accepted and item["url"].startswith("catalog:")]
     # "writes" only where every Codex here knows it; an older one would refuse the whole config.
     servers = managed_servers_for_codex(servers, providers)
+    if not (platform_root / "tools/local_catalog_mcp.py").is_file():
+        # A previous signed release still understands only HTTPS servers.
+        unsupported = [item for item in servers if str(item.get("url")).startswith("catalog:")]
+        waiting.extend({"id": item["id"], "configKey": item["configKey"], "status": "failed", "providers": [],
+                        "revision": item["revision"], "checks": {p: "update_required" for p in providers if p in item["targetProviders"]}}
+                       for item in unsupported)
+        servers = [item for item in servers if item not in unsupported]
     manifest_path.write_text(json.dumps({"version": 1, "servers": servers}), encoding="utf-8")
     credential_path.write_text(json.dumps({"version": 1, "tokens": credentials}), encoding="utf-8")
     manifest_path.chmod(0o600)
     credential_path.chmod(0o600)
-    installer = platform_root / "tools" / "install_managed_mcp_servers.py"
     command = [
         sys.executable, str(installer), "--manifest", str(manifest_path),
         "--credentials", str(credential_path),
-        "--state", str(Path.home() / ".agent-platform/client/managed-mcp-state.json"),
-        "--codex-config", str(args.codex_root / "config.toml"),
-        "--claude-config", str(args.claude_config),
+        "--state", str(homes.client_state / "managed-mcp-state.json"),
+        "--codex-config", str(homes.codex_root / "config.toml"),
+        "--claude-config", str(homes.claude_config),
         # Kimi and OpenCode on this computer receive the servers targeted at them, the task
         # server among them. The installer skips OpenCode when it is absent.
-        "--opencode-root", str(Path.home() / ".config/opencode"),
+        "--opencode-root", str(homes.opencode_root),
     ]
     if kimi_is_installed(platform_root):
-        command.extend(["--kimi-mirror", str(Path.home() / ".agent-platform/client/managed-mcp-mirror.json")])
+        command.extend(["--kimi-mirror", str(homes.client_state / "managed-mcp-mirror.json")])
     if installer_accepts(installer, "--cursor-root") and (
-            app_chosen(desired, "cursor") or cursor_has_managed_entries()):
+            app_chosen(desired, "cursor") or cursor_has_managed_entries(homes)):
         # Cursor when its owner chose it, or to take back what was written while it was chosen;
         # never only because ~/.cursor exists. The installer skips it when ~/.cursor is absent.
-        command.extend(["--cursor-root", str(Path.home() / ".cursor")])
+        command.extend(["--cursor-root", str(homes.cursor_root)])
+    if antigravity_supported and (antigravity_chosen or managed_mcp_has_entries("antigravity", homes)):
+        command.extend(["--antigravity-root", str(homes.antigravity_root)])
+        if homes.staged:
+            command.append("--antigravity-project-scope")
+        if antigravity_chosen:
+            command.extend(["--provider", "antigravity"])
     for provider in providers:
+        if provider == "antigravity":
+            continue
         command.extend(["--provider", provider])
     completed = subprocess.run(command, check=True, capture_output=True, text=True, encoding="utf-8", errors="replace")
     result = json.loads(completed.stdout)
@@ -476,14 +511,18 @@ def configure_managed_mcp_servers(
     for app, reason in (failed.items() if isinstance(failed, dict) else ()):
         if isinstance(app, str) and isinstance(reason, str):
             note_app_failure(args, app, reason)
-    return result["servers"]
+    return result["servers"] + waiting
 
 
-def cursor_has_managed_entries() -> bool:
-    """Whether the installer of managed servers recorded entries of its own in Cursor."""
-    state = _read_local_json(Path.home() / ".agent-platform/client/managed-mcp-state.json")
+def managed_mcp_has_entries(provider: str, homes=None) -> bool:
+    """Whether the installer of managed servers recorded entries of its own in this provider."""
+    state = _read_local_json((homes or app_homes()).client_state / "managed-mcp-state.json")
     by_app = state.get("providers") if isinstance(state.get("providers"), dict) else {}
-    return bool(by_app.get("cursor"))
+    return bool(by_app.get(provider))
+
+
+def cursor_has_managed_entries(homes=None) -> bool:
+    return managed_mcp_has_entries("cursor", homes)
 
 
 def note_restart_required(args: argparse.Namespace, result: dict) -> None:
@@ -507,8 +546,11 @@ def apply_mcp_inventory(platform_root: Path, args: argparse.Namespace, desired: 
     if not tool.is_file():
         return
 
-    def run(command: str, provider: str, *extra: str) -> dict:
-        config = args.codex_root / "config.toml" if provider == "codex" else args.claude_config
+    def run(command: str, provider: str, *extra: str, homes=None) -> dict:
+        homes = homes or person_app_homes(args)
+        config = homes.codex_root / "config.toml" if provider == "codex" else homes.claude_config
+        if homes.staged:
+            extra = (*extra, "--managed-state", str(homes.client_state / "managed-mcp-state.json"))
         completed = subprocess.run([sys.executable, str(tool), command, "--provider", provider, "--config", str(config), *extra],
                                    check=True, capture_output=True, text=True, encoding="utf-8", errors="replace")
         return json.loads(completed.stdout)
@@ -526,8 +568,26 @@ def apply_mcp_inventory(platform_root: Path, args: argparse.Namespace, desired: 
             })
         except (subprocess.CalledProcessError, ValueError, OSError):
             continue
+    installed = app_homes(args)
     for report in reports:
         try:
-            report["mcpInventory"] = run("inventory", report["provider"])["servers"]
+            servers = run("inventory", report["provider"])["servers"]
+            if installed.staged:
+                # The selected projects have the platform's servers; the person's own are where
+                # they always were. Both are this app's.
+                servers = merged_inventory(servers, run("inventory", report["provider"], homes=installed)["servers"])
+            report["mcpInventory"] = servers
         except (subprocess.CalledProcessError, ValueError, OSError, KeyError):
             continue
+
+
+def merged_inventory(first: list, second: list) -> list:
+    """Two inventories of one app's servers as one, each server once by its key."""
+    seen, merged = set(), []
+    for item in [*first, *second]:
+        key = item.get("key") if isinstance(item, dict) else None
+        if key in seen:
+            continue
+        seen.add(key)
+        merged.append(item)
+    return merged

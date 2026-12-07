@@ -219,7 +219,7 @@ class SandboxTests(unittest.TestCase):
         from test_isolation import PERSON_VARIABLE, person_profile, sandboxed_home
         before = person_profile()
         with sandboxed_home() as outer:
-            # As under `run_tests.py --sandbox-home`: the home of this process is already not the person's.
+            # As under `run_tests.py`: the home of this process is already not the person's.
             self.assertEqual(json.loads(os.environ[PERSON_VARIABLE]), before)
             self.assertEqual(set(person_profile()) - set(before), {str(outer), os.environ["APPDATA"], os.environ["LOCALAPPDATA"]})
         # What was the person's before this module left it is what the guard refuses.

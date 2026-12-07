@@ -29,6 +29,7 @@ receipts sent to the service.
 |---|---|
 | `scripts/sync_client.py` | The entry point of the synchronization client. Its parts are the `sync_*.py` files next to it; it declares them itself (`--runtime-files`). |
 | `scripts/control_plane_sync.py` | The order of one synchronization, stage by stage. |
+| `scripts/sync_activation.py`, `scripts/sync_activation_folders.py` | Where the platform is active: in the apps' own homes (every project) or, from a private home, in the folders of the computer's projects only. |
 | `scripts/release_transport.py` | Verifies the signed release and its archive before anything is unpacked. |
 | `scripts/sync_launch_guard.py` | What the hourly job starts before the client: checks that the client starts and puts the previous one back when it does not. |
 | `scripts/sync_recovery.py` | Brings a computer back to the client of its approved release after such a restore. |
@@ -37,6 +38,8 @@ receipts sent to the service.
 | `scripts/command_line.py` | The terminal client (`npx artificial-memory …`). |
 | `scripts/companion_install.py` | Installs the synchronization client for the desktop application. |
 | `scripts/client_status.py` | The local status the desktop application shows; it holds no credential. |
+| `scripts/sync_footprint.py` | What the platform puts on a computer, app by app and in either activation scope, and how each place is taken out: by the disconnect, and from the apps' own homes when the computer moves to the selected projects. The desktop application and the download page show it from the contracts package (`client-footprint.json`, written from this file). |
+| `scripts/sync_connection_check.py` | `--check-connection`: starts each app's channels as the app starts them and says whether tasks, memory and project context answer. |
 | `runtime/` | What the signed runtime is built from: the pinned Python builds and wheels. |
 
 ## The terminal client

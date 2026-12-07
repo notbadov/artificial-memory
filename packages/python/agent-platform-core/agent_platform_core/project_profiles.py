@@ -84,6 +84,13 @@ def validate_profile_components_against_registry(catalog: dict, platform_root: P
             package_id = component.get("packageId")
             package = packages.get(package_id)
             label = f"{profile.get('id')}.{component.get('componentId')}"
+            if package_id == "platform-skills":
+                component_id = component.get("componentId", "")
+                if (not isinstance(component_id, str) or not IDENTIFIER.fullmatch(component_id)
+                        or component.get("source") != f"shared/skills/{component_id}"
+                        or not (platform_root / "shared/skills" / component_id / "SKILL.md").is_file()):
+                    errors.append(f"{label}: unknown canonical platform skill")
+                continue
             if package is None:
                 errors.append(f"{label}: external package is not registered")
                 continue
@@ -94,8 +101,13 @@ def validate_profile_components_against_registry(catalog: dict, platform_root: P
             if component.get("license") != package["upstream"]["license"]:
                 errors.append(f"{label}: license differs from the external registry")
             if package["deployment"]["packageKind"] == "adapted-wrapper":
-                if profile.get("lifecycle") != "pilot":
-                    errors.append(f"{label}: adapted wrapper must remain a pilot profile")
+                # load_external_skill_registry already checked this review against the pinned commit.
+                review_path = platform_root / f"shared/external-skills/intake/{package_id}.json"
+                review = json.loads(review_path.read_text(encoding="utf-8"))
+                if review["scope"] != "adapted-wrapper" or review["decision"] == "blocked":
+                    errors.append(f"{label}: adapted wrapper requires a publishable wrapper review")
+                elif profile.get("lifecycle") == "approved" and review["decision"] != "approved":
+                    errors.append(f"{label}: approved wrapper profile requires approved intake")
                 expected_source = f"shared/external-skills/adapters/{package_id}"
                 if component.get("source") != expected_source:
                     errors.append(f"{label}: adapted wrapper source must be {expected_source}")

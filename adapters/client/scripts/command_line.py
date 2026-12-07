@@ -51,12 +51,12 @@ if str(Path(__file__).resolve().parent) not in sys.path:
 # Only what this file uses is taken from its parts; a caller that needs another name imports it
 # from the part that defines it.
 from cli_messages import text  # noqa: E402
-from cli_host import (APPS, CLIENT_ID, EXIT_FAILED, EXIT_OK, EXIT_REFUSED, Host, Refusal, application_was_here,
+from cli_host import (ACTIVATION_SCOPES, APPS, ENROLLMENT_APPS, CLIENT_ID, EXIT_FAILED, EXIT_OK, EXIT_REFUSED, Host, Refusal, application_was_here,
                       client_root, iso_now, managed_script, platform_root, read_object, remove_file,
                       terminal_path, unfinished_path, windows_system_tool, write_object)  # noqa: E402
 from cli_credentials import delete_credential, load_credential, save_credential  # noqa: E402
-from cli_engine import (CLIENT_DID_NOT_START, RELEASE_TOO_OLD, SyncLock, ask_consents, engine_capabilities,
-                        ensure_release_trust, launcher_is_stale, pending_consents, run_sync, schedule_job,
+from cli_engine import (CLIENT_DID_NOT_START, RELEASE_TOO_OLD, SyncLock, ask_consents, connection_check,
+                        engine_capabilities, ensure_release_trust, launcher_is_stale, pending_consents, run_sync, schedule_job,
                         schedule_registered, stop_schedule, sync_idle)  # noqa: E402
 from cli_connection import authorize, ownership, refuse_for_app, require_terminal, valid_record  # noqa: E402
 from cli_leaving import (abandon_new_connection, deliver_revocations, drop_revocations, end_connection,
@@ -66,7 +66,7 @@ from cli_leaving import (abandon_new_connection, deliver_revocations, drop_revoc
 # carries, and the npm launcher in packages/command-line/src/trust.mjs). A key the service
 # names is used only when it is one of these.
 TRUSTED_KEYS = {"home-server-2026-09": "0j9MtkDqgSW5Z+tjC6aSv/5X2qGDZA9nYoJyqJbhZP8="}
-APP_NAMES = {"codex": "Codex", "claude": "Claude Code", "kimi": "Kimi Code", "opencode": "OpenCode", "cursor": "Cursor"}
+APP_NAMES = {app["id"]: app["label"] for app in ENROLLMENT_APPS}
 # Letters and digits of any language, spaces and . , _ - ( ) + # @ &: no quote of any kind.
 COMPUTER_NAME = re.compile(r"[\w][\w .,()+#@&-]{0,199}", re.UNICODE)
 # Written into the runtime directory by `uninstall` when the OS would not let this process
@@ -102,27 +102,57 @@ def compiled_in_trust(received: object) -> dict:
 
 
 def chosen_apps(host: Host, requested: list[str] | None) -> list[str]:
+    available = [app["id"] for app in ENROLLMENT_APPS if host.platform in app.get("platforms", [host.platform])]
     if requested:
         apps = []
         for value in requested:
             for name in value.split(","):
                 name = name.strip().lower()
-                if name not in APPS:
-                    raise Refusal("apps_unknown", EXIT_REFUSED, value=name or value)
+                if name not in available:
+                    raise Refusal("apps_unknown", EXIT_REFUSED, value=name or value, apps=", ".join(available))
                 if name not in apps:
                     apps.append(name)
         return apps
     if not host.interactive():
         raise Refusal("apps_required", EXIT_REFUSED)
     present = [app for app, directory in (("codex", ".codex"), ("claude", ".claude"), ("kimi", ".kimi-code"),
-                                          ("opencode", ".config/opencode"), ("cursor", ".cursor"))
+                                          ("opencode", ".config/opencode"), ("cursor", ".cursor"),
+                                          ("antigravity", ".gemini/antigravity"), ("zcode", ".zcode"))
                if (host.home / directory).is_dir()]
     default = ", ".join(present or ["codex", "claude"])
     host.out(text("choose_apps"))
-    for app in APPS:
+    for app in available:
         host.out(f"  {app} — {APP_NAMES[app]}")
     answer = host.ask(text("choose_apps_hint", default=default)).strip()
     return chosen_apps(host, [answer or default])
+
+
+# What a person answers to the question where Artificial Memory works, or names with `--scope`.
+SCOPE_ANSWERS = {"": "all_projects", "1": "all_projects", "all": "all_projects",
+                 "2": "selected_projects", "selected": "selected_projects"}
+
+
+def chosen_scope(host: Host, requested: str | None) -> str:
+    """Where Artificial Memory works on this computer, asked as the desktop application asks it.
+    A run that cannot ask gets the application's default, every project: unlike the apps, the
+    default changes nothing a person did not choose, and the computer's card changes it later."""
+    if requested:
+        return SCOPE_ANSWERS[requested]
+    if not host.interactive():
+        return ACTIVATION_SCOPES[0]
+    host.out(text("choose_scope"))
+    answer = host.ask(text("choose_scope_hint")).strip().lower()
+    if answer not in SCOPE_ANSWERS:
+        raise Refusal("scope_unknown", EXIT_REFUSED, value=answer[:40])
+    return SCOPE_ANSWERS[answer]
+
+
+def scope_name(scope: str) -> str:
+    return text("scope_selected_projects" if scope == "selected_projects" else "scope_all_projects")
+
+
+def computer_card(host: Host, client_id: str) -> str:
+    return f"{host.console_origin}/clients?computer={client_id}"
 
 
 def computer_name(requested: str | None) -> str:
@@ -188,6 +218,131 @@ def finish_sync(host: Host, record: dict, token: str, outcome: dict, *, repair: 
     return EXIT_OK
 
 
+# ---------------------------------------------------------------- the connection check
+
+
+# The stable reasons of the managed client's check (sync_connection_check.py, mcp_bridge.py,
+# agent_identity.py), as the desktop application explains them (its copy.ts).
+CHECK_SERVICES = {"collaboration": "check_service_tasks", "agentMemory": "check_service_memory",
+                  "projectContext": "check_service_context"}
+CHECK_REASONS = {code: "check_reason_" + code for code in (
+    "entry_missing", "entry_not_bridge", "config_missing", "config_unreadable", "timeout", "bridge_not_started",
+    "bridge_stopped", "mcp_endpoint_unreachable", "control_plane_unreachable", "app_agent_paused",
+    "app_agent_revoked", "app_agent_other_connection", "app_agent_not_registered", "app_agent_key_changed",
+    "selected_projects_only", "no_project_folder", "work_sessions_not_sent")}
+FOLDER_REASONS = {code: "check_folder_" + code for code in ("config_missing", "entry_missing", "config_unreadable",
+                                                            "untrusted")}
+HTTP_REASON = re.compile(r"http_([0-9]{3})\Z")
+
+
+def check_app_name(provider: object) -> str:
+    if provider == "claude-desktop":
+        return text("check_app_claude_desktop")
+    return APP_NAMES.get(provider, provider) if isinstance(provider, str) else "?"
+
+
+def code_note(code: str) -> str:
+    return text("check_reason_code", code=code[:120]) if code else ""
+
+
+def check_reason(reason: object, message: object) -> str:
+    code = reason if isinstance(reason, str) else ""
+    if code in CHECK_REASONS:
+        return text(CHECK_REASONS[code])
+    status = HTTP_REASON.search(code)
+    if status:
+        return text("check_reason_http", status=status.group(1))
+    if isinstance(message, str) and message.strip():
+        # The sentence the bridge gives the app itself, in the computer's language.
+        return message.strip()[:300]
+    return text("check_reason_unknown", code=code_note(code))
+
+
+def folder_reason(reason: object) -> str:
+    code = reason if isinstance(reason, str) else ""
+    return text(FOLDER_REASONS[code]) if code in FOLDER_REASONS else text("check_folder_unknown", code=code_note(code))
+
+
+def checked_projects(apps: list[dict]) -> dict[str, str]:
+    """Project id -> name, as project context answered the check."""
+    names: dict[str, str] = {}
+    for app in apps:
+        for service in app.get("services") or []:
+            for project in (service.get("projects") or []) if isinstance(service, dict) else []:
+                if isinstance(project, dict) and isinstance(project.get("id"), str) and isinstance(project.get("name"), str):
+                    names.setdefault(project["id"], project["name"][:200])
+    return names
+
+
+def show_app_problems(host: Host, app: dict, projects: dict[str, str]) -> None:
+    services = [item for item in app.get("services") or [] if isinstance(item, dict) and item.get("status") != "ok"]
+    folders = [item for item in app.get("projects") or [] if isinstance(item, dict) and item.get("status") != "ok"]
+    for service in services[:5]:
+        label = text(CHECK_SERVICES[service["service"]]) if service.get("service") in CHECK_SERVICES else ""
+        host.out(text("check_problem", service=label, reason=check_reason(service.get("reason"), service.get("message"))))
+    for folder in folders[:20]:
+        project = folder.get("projectId") if isinstance(folder.get("projectId"), str) else ""
+        host.out(text("check_folder", project=projects.get(project) or project or text("check_project"),
+                      reason=folder_reason(folder.get("reason"))))
+    sessions = app.get("workSessions") if isinstance(app.get("workSessions"), dict) else None
+    if sessions is not None and sessions.get("status") == "failed":
+        code = sessions.get("code") if isinstance(sessions.get("code"), str) else ""
+        host.out(text("check_problem", service="", reason=text("check_reason_work_sessions_not_sent") + code_note(code) + "."))
+    elif not services and not folders:
+        host.out(text("check_problem", service="", reason=check_reason(app.get("reason"), None)))
+
+
+def show_connection_check(host: Host, check: dict | None, client_id: str | None, providers: list[str]) -> None:
+    """The check per AI app, then the next step: the first scenario in an app that works, the
+    one the person named first when it does; otherwise what to repair, and how to check again."""
+    if check is None:
+        host.out(text("check_unsupported"))
+        return
+    if not check:
+        host.out(text("check_no_answer"))
+        return
+    apps = [app for app in check["apps"] if isinstance(app, dict)][:10]
+    if not apps:
+        host.out(text("check_no_apps"))
+        return
+    failing = [app for app in apps if app.get("status") != "ok"]
+    host.out(text("check_failed", failing=len(failing), total=len(apps)) if failing else text("check_ok"))
+    projects = checked_projects(apps)
+    for app in apps:
+        if app.get("status") == "ok":
+            host.out(text("check_app_ok", app=check_app_name(app.get("provider"))))
+        else:
+            host.out(text("check_app_failed", app=check_app_name(app.get("provider"))))
+            show_app_problems(host, app, projects)
+    working = [app.get("provider") for app in apps if app.get("status") == "ok"]
+    preferred = next((provider for provider in providers if provider in working), working[0] if working else None)
+    if preferred is not None:
+        host.out(text("first_step", app=check_app_name(preferred), url=f"{host.console_origin}/work"))
+    elif check.get("scope") == "selected_projects" and client_id:
+        host.out(text("first_step_selected", url=computer_card(host, client_id)))
+    if failing:
+        host.out(text("check_again"))
+
+
+def run_connection_check(host: Host, client_id: str | None, providers: list[str]) -> None:
+    host.out(text("checking"))
+    show_connection_check(host, connection_check(host), client_id, providers)
+
+
+def command_check(host: Host, args: argparse.Namespace) -> int:
+    # The check reads the apps' own settings and changes nothing but its record, whichever tool
+    # connected the computer.
+    owned = ownership(host)
+    if owned["owner"] == "none":
+        raise Refusal("not_connected", EXIT_REFUSED)
+    if not managed_script(host).is_file():
+        raise Refusal("client_missing")
+    if not sync_idle(host):
+        raise Refusal("check_busy")
+    run_connection_check(host, owned["clientId"], owned["record"]["providers"] if owned["owner"] == "terminal" else [])
+    return EXIT_OK
+
+
 def command_connect(host: Host, args: argparse.Namespace) -> int:
     deliver_revocations(host)
     owned = ownership(host)
@@ -196,9 +351,12 @@ def command_connect(host: Host, args: argparse.Namespace) -> int:
         raise Refusal("already_connected", EXIT_REFUSED, client=owned["clientId"])
     name = computer_name(args.name)
     apps = chosen_apps(host, args.app)
+    scope = chosen_scope(host, args.scope)
     # A record that never got its credential belongs to a connection nobody here can use.
     remove_file(unfinished_path(host))
-    redemption = authorize(host, name, apps, not args.no_browser)
+    if scope == "selected_projects" and {"claude-desktop", "kiro-crew", "zcode"}.intersection(apps):
+        host.out(text("chat_project_scope"))
+    redemption = authorize(host, name, apps, scope, not args.no_browser)
     client = redemption["client"]
     token = client["clientToken"]
     # Everything that can refuse comes before anything is written.
@@ -238,6 +396,9 @@ def command_connect(host: Host, args: argparse.Namespace) -> int:
             remove_file(client_root(host) / leftover)
         raise abandon_new_connection(host, client, "credential_not_saved") from None
     host.out(text("connected", name=record["displayName"], client=record["clientId"]))
+    host.out(text("connected_scope", scope=scope_name(scope)))
+    if scope == "selected_projects":
+        host.out(text("connected_scope_selected", url=computer_card(host, record["clientId"])))
     host.out(text("installing"))
     outcome = run_sync(host, record, token)
     if outcome["status"] == "failed" and outcome["stage"] == RELEASE_TOO_OLD:
@@ -254,6 +415,10 @@ def command_connect(host: Host, args: argparse.Namespace) -> int:
         return EXIT_FAILED
     code = finish_sync(host, record, token, outcome)
     host.out(text("schedule_on"))
+    if code == EXIT_OK:
+        # After the first synchronization the apps are configured: whether their agents reach
+        # everything, as the desktop application checks it then.
+        run_connection_check(host, record["clientId"], record["providers"])
     return code
 
 
@@ -319,6 +484,11 @@ def command_schedule(host: Host, args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def applied_scope(host: Host) -> str | None:
+    scope = read_object(platform_root(host) / "activation" / "state.json").get("scope")
+    return scope if scope in ACTIVATION_SCOPES else None
+
+
 def collect_status(host: Host) -> dict:
     owned = ownership(host)
     client_id = owned["clientId"]
@@ -345,6 +515,8 @@ def collect_status(host: Host) -> dict:
         "revokedByApp": revoked_by_app(host),
         "runtime": read_object(platform_root(host) / "runtime" / "current.json").get("runtimeId"),
         "codexUpdate": codex_update(host),
+        # Where Artificial Memory works, as the managed client last applied it (sync_activation.py).
+        "activationScope": applied_scope(host),
     }
     if owned["owner"] == "terminal":
         job = schedule_job(host, client_id)
@@ -373,6 +545,8 @@ def command_status(host: Host, args: argparse.Namespace) -> int:
     else:
         host.out(text("status_terminal", name=status["displayName"], client=status["clientId"]))
         host.out(text("status_apps", apps=", ".join(APP_NAMES[app] for app in status["apps"])))
+        if status["activationScope"]:
+            host.out(text("status_scope", scope=scope_name(status["activationScope"])))
         if status["supersededBy"] is not None:
             host.out(text("superseded", client=status["clientId"], other=status["supersededBy"] or text("superseded_unknown")))
         if not status["installed"]:
@@ -477,7 +651,11 @@ def build_parser() -> argparse.ArgumentParser:
         description="Artificial Memory in the terminal: connect this computer, synchronize it, disconnect it.")
     commands = parser.add_subparsers(dest="command", required=True, metavar="command")
     connect = commands.add_parser("connect", help="connect this computer (a confirmation code is entered in the browser)")
-    connect.add_argument("--app", action="append", metavar="APP", help="AI app to connect: codex, claude, kimi, opencode, cursor (repeatable)")
+    connect.add_argument("--app", action="append", metavar="APP",
+                         help=f"AI app to connect: {', '.join(APPS)} (repeatable)")
+    connect.add_argument("--scope", choices=("all", "selected"),
+                         help="where Artificial Memory works: in every project (all, the default) or only in the "
+                              "projects you tick on the computer's card on the site (selected); asked when not given")
     connect.add_argument("--name", help="how this computer is named in Artificial Memory (default: the host name)")
     connect.add_argument("--no-browser", action="store_true", help="print the page address instead of opening it")
     sync = commands.add_parser("sync", help="synchronize now")
@@ -488,6 +666,7 @@ def build_parser() -> argparse.ArgumentParser:
                            "did not start on this computer and is no longer installed by itself")
     status = commands.add_parser("status", help="what is connected, the last synchronization, the background schedule")
     status.add_argument("--json", action="store_true", help="machine-readable output")
+    commands.add_parser("check", help="check that every AI app reaches tasks, memory and project context")
     commands.add_parser("consents", help="review skills with programs and servers that wait for your approval")
     schedule = commands.add_parser("schedule", help="turn the hourly background synchronization on or off")
     schedule.add_argument("state", choices=("on", "off"))
@@ -524,7 +703,7 @@ def announce_revocation(host: Host, args: argparse.Namespace) -> None:
     remove_file(revoked_path(host))
 
 
-COMMANDS = {"connect": command_connect, "sync": command_sync, "status": command_status,
+COMMANDS = {"connect": command_connect, "sync": command_sync, "status": command_status, "check": command_check,
             "consents": command_consents, "schedule": command_schedule, "disconnect": command_disconnect,
             "uninstall": command_uninstall}
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import ntpath
 import os
@@ -30,6 +31,7 @@ CORE_PACKAGE_ROOT = Path(__file__).resolve().parents[2] / "packages/python/agent
 if str(CORE_PACKAGE_ROOT) not in sys.path:
     sys.path.insert(0, str(CORE_PACKAGE_ROOT))
 
+from agent_platform_core.hook_interpreter import interpreter
 from agent_platform_core.managed_skills import (
     default_backup_root,
     legacy_recorded,
@@ -99,6 +101,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--bin-dir", type=Path, default=Path.home() / ".local" / "bin")
     parser.add_argument("--skill-delivery-manifest", type=Path)
     parser.add_argument("--skill-backup-root", type=Path, default=default_backup_root("kimi"))
+    parser.add_argument(
+        "--check-desktop-plugin",
+        action="store_true",
+        help="Print, as JSON, what each Kimi Desktop runtime home has of the platform's plugin, then exit",
+    )
     return parser.parse_args()
 
 
@@ -429,7 +436,9 @@ def prepare_existing_hook_config(config_path: Path, current: str) -> str:
 def install_hooks(config_path: Path, kimi_home: Path) -> None:
     current = config_path.read_text(encoding="utf-8") if config_path.is_file() else ""
     preserved = prepare_existing_hook_config(config_path, current)
-    python = str(Path(sys.executable).resolve())
+    # The interpreter of the platform's hooks (agent_platform_core.hook_interpreter): this one,
+    # not resolved through links, quoted as one word.
+    python = shlex.quote(interpreter()) if os.name != "nt" else subprocess.list2cmdline([interpreter()])
     script = str(kimi_home / "agent-platform/scripts/learning_gate_hook.py")
     command = f'{python} {json.dumps(script)}'
     body = "\n\n".join(
@@ -453,7 +462,7 @@ def install_hooks(config_path: Path, kimi_home: Path) -> None:
 
 
 def hook_command(script: str) -> str:
-    executable = str(Path(sys.executable).resolve())
+    executable = interpreter()
     if os.name == "nt":
         return subprocess.list2cmdline([executable, script])
     return f"{shlex.quote(executable)} {shlex.quote(script)}"
@@ -676,6 +685,63 @@ def install_desktop_plugin(
     atomic_write(registry_path, json.dumps(registry, ensure_ascii=False, indent=2) + "\n", mode=0o600)
 
 
+def _tree_digest(root: Path) -> str | None:
+    """The files under a directory, by relative path and content; None when it is no directory."""
+    if not root.is_dir() or root.is_symlink():
+        return None
+    digest = hashlib.sha256()
+    for path in sorted(root.rglob("*")):
+        if path.is_file() and not path.is_symlink():
+            digest.update(path.relative_to(root).as_posix().encode("utf-8") + b"\0")
+            digest.update(hashlib.sha256(path.read_bytes()).digest())
+    return digest.hexdigest()
+
+
+def desktop_plugin_state(kimi_home: Path) -> dict[str, Any]:
+    """What Kimi Desktop really has of the platform's plugin in one runtime home.
+
+    24.10.2026: plugins/installed.json named agent-platform as enabled while
+    plugins/managed/agent-platform was gone (the desktop app rebuilt its runtime home). Kimi
+    loaded no tool of it, and a check of the registry alone said all was well. So each part is
+    read on its own: the record, the files the record points at, and whether they are the
+    package this adapter built (plugin-packages/agent-platform). `intact` only when all agree.
+    """
+    desktop_root = desktop_root_for_home(kimi_home)
+    managed_root = kimi_home / "plugins" / "managed" / PLUGIN_ID
+    package = desktop_root / "plugin-packages" / PLUGIN_ID if desktop_root is not None else None
+    try:
+        registry = read_json(kimi_home / "plugins" / "installed.json")
+    except (OSError, ValueError, SystemExit):
+        registry = {}
+    plugins = registry.get("plugins") if isinstance(registry.get("plugins"), list) else []
+    entry = next((item for item in plugins if isinstance(item, dict) and item.get("id") == PLUGIN_ID), None)
+    root = entry.get("root") if isinstance(entry, dict) else None
+    points_here = isinstance(root, str) and Path(root).expanduser().resolve(strict=False) == managed_root.resolve(strict=False)
+    on_disk = (managed_root / "kimi.plugin.json").is_file()
+    package_on_disk = package is not None and (package / "kimi.plugin.json").is_file()
+    matches = on_disk and package_on_disk and _tree_digest(managed_root) == _tree_digest(package)
+    state = {
+        "home": str(kimi_home),
+        "registered": entry is not None,
+        "enabled": isinstance(entry, dict) and entry.get("enabled") is True,
+        "registeredRootMatches": points_here,
+        "onDisk": on_disk,
+        "packageOnDisk": package_on_disk,
+        "matchesPackage": matches,
+    }
+    state["intact"] = all(state[key] for key in ("registered", "enabled", "registeredRootMatches", "matchesPackage"))
+    return state
+
+
+def verify_desktop_plugin(kimi_home: Path) -> None:
+    """After an installation: Kimi Desktop has the plugin as it was built, or the run fails."""
+    state = desktop_plugin_state(kimi_home)
+    if not state["intact"]:
+        broken = ", ".join(key for key in ("registered", "enabled", "registeredRootMatches", "onDisk", "matchesPackage")
+                           if not state[key])
+        raise SystemExit(f"Kimi Desktop plugin is not in place in {kimi_home}: {broken}")
+
+
 def remove_managed_text_blocks(target: Path, block_ids: list[str], prefix: str) -> None:
     if not target.is_file():
         return
@@ -770,6 +836,7 @@ def install_home(
         install_desktop_plugin(platform_root, kimi_home, desktop_root, memory_url, token, organization, managed,
                                delivered_skills(platform_root, delivery), delivery)
         verify_mcp_servers(desktop_root / "plugin-packages" / PLUGIN_ID / "kimi.plugin.json", plugin_servers(managed)[0])
+        verify_desktop_plugin(kimi_home)
         # The plugin's manifest is the platform's alone: no entry of the person's is in it.
         return []
     reconcile_home_skills(platform_root, kimi_home, delivered_skills(platform_root, delivery), delivery, backup_root)
@@ -807,6 +874,12 @@ def main() -> None:
                 )
         for home in homes:
             print(home)
+        return
+    if args.check_desktop_plugin:
+        # Read only: the client compares this with what it installed (sync_skills.py).
+        homes = [home for home in unique_paths(args.kimi_home or discover_desktop_homes(data_roots))
+                 if desktop_root_for_home(home) is not None]
+        print(json.dumps({"homes": [desktop_plugin_state(home) for home in homes]}, ensure_ascii=False))
         return
     platform_root = args.platform_root.expanduser().resolve()
     if not (platform_root / "shared/skills").is_dir() or not (platform_root / "adapters/kimi").is_dir():

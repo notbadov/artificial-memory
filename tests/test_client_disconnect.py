@@ -82,7 +82,8 @@ class ClientDisconnectTests(unittest.TestCase):
         self.assertEqual((claude["theme"], sorted(claude["mcpServers"])), ("dark", ["my-own-server"]))
         self.assertEqual(json.loads((self.home / ".config/opencode/opencode.json").read_text(encoding="utf-8")), {"mcp": {"mine": {}}})
         desktop = self.home / "Library/Application Support/Claude/claude_desktop_config.json"
-        self.assertEqual(json.loads(desktop.read_text(encoding="utf-8")), {"mcpServers": {}})
+        # It held nothing but the platform's entry: an empty server list says nothing, and goes with the file.
+        self.assertFalse(desktop.exists())
         # Whatever could not be removed must not speak for the connection that ended.
         marker = json.loads((self.home / ".agent-platform/client/connection.json").read_text(encoding="utf-8"))
         self.assertEqual(marker, {"version": 1, "clientId": None})

@@ -20,7 +20,7 @@ from urllib.parse import urlsplit, urlunsplit
 STATUS_VERSION = 1
 ACTIVE_RUN_VERSION = 1
 MAX_JSON_BYTES = 64 * 1024
-PROVIDERS = ("codex", "claude", "kimi", "opencode", "cursor")
+PROVIDERS = ("codex", "claude", "kimi", "opencode", "cursor", "antigravity", "zcode", "claude-desktop", "deepseek", "kiro", "kiro-crew")
 PROVIDER_RECEIPTS = {
     "codex": Path(".codex/agent-platform-install.json"),
     "claude": Path(".claude/agent-platform-install.json"),
@@ -28,6 +28,10 @@ PROVIDER_RECEIPTS = {
     "opencode": Path(".config/opencode/agent-platform-install.json"),
     # Written by adapters/cursor/install.py inside the platform's own directory in ~/.cursor.
     "cursor": Path(".cursor/agent-platform/install.json"),
+    # Written by adapters/antigravity/install.py inside the platform's plugin in ~/.gemini/config.
+    "antigravity": Path(".gemini/config/plugins/artificial-memory/install.json"),
+    # Written by adapters/zcode/install.py inside the platform's own directory in ~/.zcode.
+    "zcode": Path(".zcode/agent-platform/install.json"),
 }
 CLIENT_ID_PATTERN = re.compile(r"[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?")
 PHASES = {"prepared", "enrolled", "installed", "installation_failed"}
@@ -228,7 +232,19 @@ def _background(root: Path, client_id: str | None, system: str, connected: bool)
     }
 
 
+# The record of the scope the client keeps (sync_activation_folders.py state.json), and the private
+# home it installs into in the scope of selected projects: the apps' receipts are there then.
+ACTIVATION_STATE = Path(".agent-platform/activation/state.json")
+ACTIVATION_HOME = Path(".agent-platform/activation/home")
+
+
+def _receipt_home(home: Path) -> Path:
+    state = _read_object(home / ACTIVATION_STATE)
+    return home / ACTIVATION_HOME if state.get("scope") == "selected_projects" else home
+
+
 def _provider_status(home: Path, client: dict) -> list[dict]:
+    home = _receipt_home(home)
     selected = client.get("providers") if isinstance(client.get("providers"), list) else []
     infer_from_receipts = not selected
     candidates = PROVIDERS if infer_from_receipts else selected
@@ -236,7 +252,15 @@ def _provider_status(home: Path, client: dict) -> list[dict]:
     for provider in candidates:
         if provider not in PROVIDERS or any(item["id"] == provider for item in result):
             continue
-        receipt = _read_object(home / PROVIDER_RECEIPTS[provider])
+        receipt_path = PROVIDER_RECEIPTS.get(provider)
+        if receipt_path is None:
+            # Address-based connectors have no adapter install receipt. Selection is
+            # known from enrollment; only a connection check can establish readiness.
+            if not infer_from_receipts:
+                result.append({"id": provider, "status": "selected", "releaseId": None,
+                               "agentPlatformSha": None, "skillCount": None})
+            continue
+        receipt = _read_object(home / receipt_path)
         release_value = _bounded_text(receipt.get("release_id"), 128)
         release_id = release_value if release_value and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", release_value) else None
         sha_value = _bounded_text(receipt.get("agent_platform_sha"), 64)

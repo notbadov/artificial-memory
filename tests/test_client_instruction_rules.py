@@ -116,7 +116,8 @@ class ClientInstructionRulesTests(unittest.TestCase):
 
     def test_the_client_tells_the_service_it_understands_rules(self) -> None:
         source = (ROOT / "adapters/client/scripts/sync_client.py").read_text(encoding="utf-8")
-        self.assertIn('"instructionRules"]', source)
+        # Among the capabilities of the client's request, wherever in the list.
+        self.assertRegex(source, r'"capabilities": \[[^\]]*"instructionRules"[^\]]*\]')
         orchestrator = (ROOT / "adapters/client/scripts/control_plane_sync.py").read_text(encoding="utf-8")
         self.assertIn("apply_instruction_rules(args, desired, providers, reports)", orchestrator)
 

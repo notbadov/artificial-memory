@@ -5,7 +5,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"$HOME/.codex/agent-platform/scripts/work_session_hook.py\" --provider codex"
+            "command": "@python@ \"$HOME/.codex/agent-platform/scripts/work_session_hook.py\" --provider codex"
           }
         ]
       }
@@ -15,7 +15,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"$HOME/.codex/agent-platform/scripts/work_session_hook.py\" --provider codex"
+            "command": "@python@ \"$HOME/.codex/agent-platform/scripts/work_session_hook.py\" --provider codex"
           }
         ]
       }

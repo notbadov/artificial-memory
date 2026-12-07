@@ -96,7 +96,10 @@ class CursorWorkSessionTests(unittest.TestCase):
                    self.run_main("cursor", self.cursor_event("sessionEnd", session_id="conv-1", reason="completed"))]
         # What Cursor expects from each hook: beforeSubmitPrompt may stop a prompt and is told not to.
         self.assertEqual([answer for answer, _ in answers], ["{}", '{"continue": true}', "{}", "{}"])
-        self.assertEqual([call["action"] for call in self.calls], ["start", "end"])
+        # A prompt starts a turn and a stop ends it: each change of what the thread does is sent
+        # at once (2026-10-25, agent threads), the rest waits for the minute's heartbeat.
+        self.assertEqual([(call["action"], call.get("activity")) for call in self.calls],
+                         [("start", "waiting"), ("heartbeat", "working"), ("heartbeat", "waiting"), ("end", None)])
         self.assertEqual(self.calls[0]["threadId"], "conv-1")
         # The repository is the workspace root, not the directory Cursor ran the hook from.
         self.assertEqual(self.calls[0]["branch"], "main")

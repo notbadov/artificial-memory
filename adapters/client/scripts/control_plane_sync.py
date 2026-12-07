@@ -157,7 +157,7 @@ RELEASE_PROVIDERS = ("codex", "claude")
 def receipts(args, providers, sync, *, failed=False):
     result = []
     for provider in providers:
-        receipt = sync.read_receipt(args.codex_root if provider == "codex" else args.claude_root)
+        receipt = sync.read_receipt(sync.app_root(args, provider))
         missing = not receipt.get("release_id")
         result.append({"provider": provider, "releaseId": receipt.get("release_id"),
                        "agentPlatformSha": receipt.get("agent_platform_sha"), "skillCount": len(receipt.get("skills", [])),
@@ -182,9 +182,13 @@ def extract_verified(args, desired, staged, temporary, sync):
         extract_data_archive(handle, temporary / "verified")
     bundle_root = temporary / "verified" / manifest["releaseId"]
     platform_root = bundle_root / "agent-platform"
+    # What every release this client may install carries, the earlier approved ones included:
+    # a file a release added later, such as wake_channel.py, is never required here, or a
+    # computer could not return to a release before it. The release installs what it declares.
     required = ["adapters/client/scripts/sync_client.py", "adapters/client/scripts/sync_guard.py", "adapters/client/scripts/release_transport.py",
                 "adapters/client/scripts/control_plane_sync.py", "adapters/common/safe_tar.py",
                 "adapters/client/scripts/agent_identity.py", "adapters/client/scripts/mcp_bridge.py",
+                "adapters/agent-work/agent_work_dispatcher.py",
                 "tools/install_agent_memory_mcp.py",
                 "tools/install_project_context_mcp.py", "tools/install_managed_mcp_servers.py",
                 "tools/install_app_agent_channels.py", "tools/project_profiles.py"]
@@ -220,8 +224,18 @@ def reportable_events(launcher_events, desired, sync):
     return reportable(launcher_events, desired) if callable(reportable) else launcher_events
 
 
-def should_install(args, command, update):
-    return bool(command) or bool(getattr(args, "initial_install", False)) or (args.update_policy == "automatic" and update)
+def update_policy(args, desired=None):
+    """The update policy the computer's owner chose. A service that answers it with the desired
+    state owns it (it is set on the computer's card); an older one did not, and the policy the
+    computer was connected with stays in force. 2026-10-20: the card offered manual updates, and
+    the computer kept updating automatically, because only the policy it was started with counted."""
+    answered = desired.get("updatePolicy") if isinstance(desired, dict) else None
+    return answered if answered in ("automatic", "manual") else args.update_policy
+
+
+def should_install(args, command, update, desired=None):
+    return (bool(command) or bool(getattr(args, "initial_install", False))
+            or (update_policy(args, desired) == "automatic" and update))
 
 
 def require_scheduler(platform_name, task, sync):
@@ -235,10 +249,18 @@ def run_locked(args, desired, chosen, sync):
     # receipt, so a computer works with any set of them, including none of the first two.
     providers = [provider for provider in chosen if provider in RELEASE_PROVIDERS]
     followers = [provider for provider in chosen if provider not in RELEASE_PROVIDERS]
-    command, task, reports, recovery = None, None, None, None
+    command, task, reports, recovery, activation = None, None, None, None, None
     app_reports = []
+    # What the work dispatcher of each app is doing, and what became of the folder of each
+    # project it works on; None when this run did not get to it.
+    agent_work = None
+    agent_work_projects = None
     mcp_state = {name: {"status": "failed", "credentialRevision": None} for name in ("agentMemory", "projectContext")}
     launcher_events = sync.read_launcher_events()
+    # Why a run of Desktop Companion failed before this client could start (codes only), for a
+    # service that accepts it; absent in older client runtimes.
+    companion_failure = (sync.read_companion_failure() if service_accepts(desired, "companionFailure")
+                         and hasattr(sync, "read_companion_failure") else None)
     # Before any stage can fail: an app agent of another connection stops being answered now,
     # not only after the channels stage (absent in older client runtimes).
     record_current_connection = getattr(sync, "record_current_connection", None)
@@ -257,6 +279,9 @@ def run_locked(args, desired, chosen, sync):
             args.project_mappings,
             desired.get("projectProfileAssignments", []),
         )
+        # Every project, or the selected ones: where this run installs (sync_activation.py).
+        stage = "project_activation"
+        sync.enter_activation_scope(args, desired)
         stage = "signed_release"
         # A release the platform withdrew is refused before it is fetched (absent in older runtimes).
         refuse_withdrawn = getattr(sync, "refuse_withdrawn_release", None)
@@ -273,21 +298,23 @@ def run_locked(args, desired, chosen, sync):
                 refuse_withdrawn(desired["release"]["releaseId"], learn_withdrawn(platform_root))
             stage = "command_claim"
             command = call(args, sync, "claim-command", releaseId=desired["release"]["releaseId"])["command"]
-            update = any(sync.needs_update(sync.read_receipt(args.codex_root if p == "codex" else args.claude_root), desired) for p in providers)
+            update = any(sync.needs_update(sync.read_receipt(sync.app_root(args, p)), desired) for p in providers)
             update = update or sync.project_profiles_need_update(projects, providers)
             update = update or sync.context_passports_need_update(desired, providers)
             # Without Codex or Claude Code the client itself is refreshed when a follower lags.
-            update = update or (not providers and sync.follower_apps_need_update(desired, followers))
-            apply = should_install(args, command, update)
+            update = update or (not providers and sync.follower_apps_need_update(desired, followers, homes=sync.app_homes(args)))
+            # A computer that moves to the other scope gets the release in its new place at once,
+            # as at a first installation: the owner chose that, whatever the update policy.
+            apply = should_install(args, command, update, desired) or sync.activation_changes(args) is True
             # The client's own files are compared with the release whatever the apps' receipts
             # say: they name a release from the moment it was installed into the apps. The
             # release counts as taken on this computer when every app already has it; then a
             # client that is not the release's is a repair, and no update a person still decides on.
             stage = "client_runtime"
             release_id = desired["release"]["releaseId"]
-            accepted = (all(sync.read_receipt(args.codex_root if p == "codex" else args.claude_root).get("release_id")
+            accepted = (all(sync.read_receipt(sync.app_root(args, p)).get("release_id")
                             == release_id for p in providers)
-                        if providers else not sync.follower_apps_need_update(desired, followers))
+                        if providers else not sync.follower_apps_need_update(desired, followers, homes=sync.app_homes(args)))
             recovery = sync.plan_client_recovery(sync, desired, platform_root, accepted=accepted,
                                                  events=launcher_events,
                                                  requested=bool(getattr(args, "repair_client", False)))
@@ -313,7 +340,7 @@ def run_locked(args, desired, chosen, sync):
                 if "contextPassports" not in report:
                     report["contextPassports"] = sync.read_context_passport_reports(report["provider"])
             # From here `reports` also carries the receipts of the chosen follower apps.
-            app_reports = sync.follower_app_reports(platform_root, followers) if followers else []
+            app_reports = sync.follower_app_reports(platform_root, followers, sync.app_homes(args)) if followers else []
             release_reports, reports = reports, [*reports, *app_reports]
             # Organization skills and the skill inventory follow the desired state on every sync,
             # with or without a release update (absent in older client runtimes).
@@ -337,6 +364,35 @@ def run_locked(args, desired, chosen, sync):
                 mcp_state["collaboration"] = sync.configure_app_agent_channels(
                     platform_root, args, providers, desired, channels,
                 )
+            # Channel-only apps use the signed client directly. Their per-app MCP receipt
+            # records separately whether setup completed, is deferred, or was disabled.
+            for app in chosen:
+                if app in {"claude-desktop", "deepseek", "kiro", "kiro-crew"}:
+                    receipt = (mcp_state.get("collaboration") or {}).get(app, {})
+                    settled = receipt.get("status") in {"configured", "deferred"} or receipt.get("reason") in OWNER_DISABLED_APP_AGENT
+                    reports.append({
+                        "provider": app, "status": "current" if settled else "failed",
+                        "releaseId": release_id if settled else None,
+                        "agentPlatformSha": desired["release"]["agentPlatformSha"] if settled else None,
+                        "skillCount": 0, "skillsDigest": hashlib.sha256(b"[]").hexdigest(), "restartRequired": False,
+                        "error": None if settled else receipt.get("reason", "app_without_installer"),
+                    })
+            # The apps whose own agent takes ready tasks: after the channels, which registered
+            # those agents this run (absent in older client runtimes; sent only by a service
+            # that knows the mode). It does not fail the run: each app says what went wrong.
+            apply_agent_work = getattr(sync, "apply_agent_work", None)
+            if callable(apply_agent_work) and isinstance(desired.get("agentWork"), dict):
+                # The folders first: a dispatcher started below reads them at once.
+                apply_projects = getattr(sync, "apply_agent_work_projects", None)
+                if callable(apply_projects):
+                    agent_work_projects = apply_projects(args, desired)
+                agent_work = apply_agent_work(args, desired, mcp_state.get("collaboration") or {}, channels)
+            # What the threads of Codex and Claude Code consumed, from their own logs: after the
+            # channels, which registered the apps' agents this run (absent in older client
+            # runtimes). It never fails the run; each app's status.json says what it did.
+            report_agent_usage = getattr(sync, "report_agent_usage", None)
+            if callable(report_agent_usage):
+                report_agent_usage(Path.home())
             for name, credential in credentials.items():
                 mcp_state[name] = {"status": "configured", "credentialRevision": credential["credentialRevision"]}
             if bridged:
@@ -360,7 +416,7 @@ def run_locked(args, desired, chosen, sync):
             # The same skills for Kimi Code and OpenCode on this computer (absent in older runtimes).
             apply_mirrored_skills = getattr(sync, "apply_mirrored_skills", None)
             if callable(apply_mirrored_skills):
-                apply_mirrored_skills(platform_root, desired, temporary, reports)
+                apply_mirrored_skills(platform_root, desired, temporary, reports, sync.app_homes(args))
             # Standing instructions of the organization, its projects and the owner (absent in
             # older client runtimes); they follow the desired state on every sync. After the
             # adapters, which write the instruction files of Kimi Code and OpenCode.
@@ -372,9 +428,19 @@ def run_locked(args, desired, chosen, sync):
                 # would send the diagnosis to the channels when an installer refused the release.
                 stage = "provider_installation"
                 raise RuntimeError(sync.text("providers_not_installed"))
+            # Everything is installed: into the selected project folders, or the apps' own homes
+            # alone; what is no longer where it belongs goes now.
+            stage = "project_activation"
+            args.configured_app_channels = {app for app, receipt in (mcp_state.get("collaboration") or {}).items()
+                                            if receipt.get("status") == "configured"}
+            args.inactive_folder_apps = {app for app, receipt in (mcp_state.get("collaboration") or {}).items()
+                                         if receipt.get("reason") in OWNER_DISABLED_APP_AGENT or
+                                         receipt.get("reason") == "selected_projects_only"}
+            activation = sync.apply_activation(args, desired, chosen)
             if managed_script.is_file():
                 stage = "scheduled_task"
-                task = sync.ensure_scheduled_task(managed_script, args, args.client_id, args.display_name or sync.platform.node(), chosen)
+                task = sync.ensure_scheduled_task(managed_script, args, args.client_id, args.display_name or sync.platform.node(), chosen,
+                                                  home=Path.home())
             require_scheduler(sync.client_platform(), task, sync)
             stage = "client_runtime"
             client_runtime = sync.settle_client_recovery(sync, recovery)
@@ -385,12 +451,19 @@ def run_locked(args, desired, chosen, sync):
             payload = make_report(args, reports, command, mcp_state, task, sync, failed=refused,
                                   failed_stage="client_runtime" if refused else None, failure_reason=reason,
                                   launcher_events=reportable_events(launcher_events, desired, sync),
-                                  client_runtime=client_runtime)
+                                  client_runtime=client_runtime,
+                                  companion_failure=companion_failure,
+                                  agent_work=agent_work if service_accepts(desired, "agentWork") else None,
+                                  agent_work_projects=agent_work_projects
+                                  if service_accepts(desired, "agentWorkProjects") else None,
+                                  activation=activation if service_accepts(desired, "activation") else None)
             if refused:
                 sync.record_local_outcome("client_runtime", reason)
             stage = "report"
             sync.report_state(args, payload)
             sync.clear_launcher_events()
+            if "companionFailure" in payload:
+                sync.clear_companion_failure(payload["companionFailure"])
             if refused:
                 # A person who asked for a repair of this release before is not told that
                 # nothing was tried.
@@ -406,6 +479,12 @@ def run_locked(args, desired, chosen, sync):
             return 0
     except (Exception, SystemExit) as error:
         # Never echo credentials, response bodies, subprocess environment or opaque errors.
+        # Preserve only recognized app identifiers before all reports are marked unfinished.
+        # Without this, a failed installer is indistinguishable from the apps that succeeded.
+        known_providers = {"codex", "claude", "kimi", "opencode", "cursor", "antigravity", "zcode"}
+        failed_providers = sorted({item.get("provider") for item in (reports or [])
+                                   if isinstance(item, dict) and item.get("status") == "failed" and isinstance(item.get("provider"), str)
+                                   and item.get("provider") in known_providers})
         if not reports:
             # Nothing was confirmed: every chosen app is reported as not synchronized.
             reports = receipts(args, providers, sync, failed=True) + [{
@@ -432,7 +511,12 @@ def run_locked(args, desired, chosen, sync):
             failure_reason = held_files.code
         record_outcome = getattr(sync, "record_local_outcome", None)
         if callable(record_outcome):
-            record_outcome(stage, failure_reason)
+            local_reason = failure_reason
+            if stage == "provider_installation" and not local_reason and failed_providers:
+                local_reason = "provider_failed_" + "_".join(failed_providers)
+                if len(local_reason) > 64:
+                    local_reason = "provider_failed_multiple"
+            record_outcome(stage, local_reason)
         # The service is told a reason it validates; one that came after it is kept from it.
         reported_reason = failure_reason
         if files_busy and not service_accepts(desired, f"syncOutcome.reason.{held_files.code}"):
@@ -446,11 +530,18 @@ def run_locked(args, desired, chosen, sync):
                                   if files_busy else sync.settle_client_recovery(sync, recovery, finished=False))
             except OSError:
                 client_runtime = recovery["report"]
+        if stage == "project_activation" and not service_accepts(desired, "syncOutcome.stage.project_activation"):
+            # A service from before the scopes knows no such stage, and would refuse the report.
+            stage = "provider_installation"
         try:
             sync.report_state(args, make_report(args, reports, command, mcp_state, task, sync, failed=True,
                                                 failed_stage=stage, failure_reason=reported_reason,
                                                 launcher_events=reportable_events(launcher_events, desired, sync),
-                                                client_runtime=client_runtime))
+                                                client_runtime=client_runtime,
+                                                companion_failure=None,
+                                                agent_work=agent_work if service_accepts(desired, "agentWork") else None,
+                                                agent_work_projects=agent_work_projects
+                                                if service_accepts(desired, "agentWorkProjects") else None))
         except (Exception, SystemExit):
             report_delivered = False
         if report_delivered:
@@ -465,6 +556,7 @@ def run_locked(args, desired, chosen, sync):
             "managed_mcp_configuration": sync.text("stage_managed_mcp_configuration"),
             "app_agent_channels": sync.text("stage_app_agent_channels"),
             "scheduled_task": sync.text("stage_scheduled_task"),
+            "project_activation": sync.text("stage_project_activation"),
             "report": sync.text("stage_report"),
         }
         # Every sentence is from the client's table, in the person's language, and says which
@@ -485,7 +577,8 @@ def run_locked(args, desired, chosen, sync):
 
 
 def make_report(args, reports, command, mcp_state, task, sync, *, failed, failed_stage=None, failure_reason=None,
-                launcher_events=(), client_runtime=None):
+                launcher_events=(), client_runtime=None, companion_failure=None, agent_work=None, agent_work_projects=None,
+                activation=None):
     for provider in reports:
         for profile in provider.get("projectProfiles", []):
             if profile.get("error") is not None:
@@ -503,6 +596,20 @@ def make_report(args, reports, command, mcp_state, task, sync, *, failed, failed
         # Which client did this run and whether the installed one is the release's: the apps'
         # receipts above say what is in the apps, and nothing about the client's own files.
         payload["clientRuntime"] = client_runtime
+    if companion_failure is not None and not failed:
+        # Only with a run that succeeded: a failed one is the latest failure itself, and the
+        # record waits for the next success.
+        payload["companionFailure"] = companion_failure
+    if agent_work is not None:
+        # Per app, the job of its dispatcher and what the dispatcher said of itself: codes and ids.
+        payload["agentWork"] = agent_work
+    if agent_work_projects is not None:
+        # Per project, whether its folder was found here and where from: codes, never the path.
+        payload["agentWorkProjects"] = agent_work_projects
+    if activation is not None:
+        # The scope the computer is in now and, per selected project, what each app got there:
+        # codes, never a path.
+        payload["activation"] = activation
     if task is not None:
         payload["scheduledTask"] = task
     if command:

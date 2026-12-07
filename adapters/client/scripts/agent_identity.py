@@ -17,14 +17,15 @@ import base64
 import hashlib
 import json
 import os
+import re
 import secrets
 import shutil
-import ssl
 import sys
 import threading
 import urllib.error
 import urllib.parse
 import urllib.request
+from release_transport import open_credential_request
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -34,7 +35,8 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 
 # "claude-desktop" is the Claude chat app, a separate app from Claude Code.
-APP_AGENT_PROVIDERS = ("codex", "claude", "kimi", "opencode", "claude-desktop", "cursor")
+APP_AGENT_PROVIDERS = ("codex", "claude", "kimi", "opencode", "claude-desktop", "cursor", "antigravity", "zcode",
+                       "kiro", "kiro-crew", "deepseek")
 MAX_RESPONSE_BYTES = 1024 * 1024
 SESSION_REFRESH_MARGIN = timedelta(seconds=60)
 ASSERTION_LIFETIME = timedelta(seconds=60)
@@ -42,6 +44,10 @@ ASSERTION_LIFETIME = timedelta(seconds=60)
 
 class AgentIdentityError(RuntimeError):
     """A stable, secret-free reason; callers show it without request bodies or tokens."""
+
+    def __init__(self, reason: str, *, request_id: str = "") -> None:
+        super().__init__(reason)
+        self.request_id = request_id if re.fullmatch(r"[a-f0-9]{32}", request_id) else ""
 
 
 def agents_root(home: Path | None = None) -> Path:
@@ -222,6 +228,8 @@ def _refusal_reason(error: urllib.error.HTTPError) -> str:
         message = json.loads(error.read(4096)).get("message", "")
     except (OSError, ValueError, AttributeError):
         message = ""
+    if error.code == 401 and message == "agent assertion is expired or outside the allowed clock window":
+        return "app_agent_clock_window"
     code = message.split(":", 1)[0] if isinstance(message, str) else ""
     if code.startswith("app_agent_") and code.replace("_", "").isalnum() and len(code) <= 64:
         return code
@@ -240,10 +248,11 @@ def post_json(url: str, payload: dict[str, Any], *, token: str = "", timeout: fl
         url, data=json.dumps(payload, separators=(",", ":")).encode("utf-8"), headers=headers, method="POST",
     )
     try:
-        with urllib.request.urlopen(request, timeout=timeout, context=ssl.create_default_context()) as response:
+        with open_credential_request(request, timeout=timeout) as response:
             raw = response.read(MAX_RESPONSE_BYTES + 1)
     except urllib.error.HTTPError as error:
-        raise AgentIdentityError(_refusal_reason(error)) from None
+        request_id = error.headers.get("X-Agent-Session-Request-Id", "") if error.headers else ""
+        raise AgentIdentityError(_refusal_reason(error), request_id=request_id) from None
     except (urllib.error.URLError, TimeoutError, OSError):
         raise AgentIdentityError("control_plane_unreachable") from None
     if len(raw) > MAX_RESPONSE_BYTES:
@@ -297,6 +306,17 @@ class AppAgentIdentity:
         # Where this app's hooks report a live thread; a service that shows none sends no address.
         if isinstance(agent.get("workSessionUrl"), str) and agent["workSessionUrl"].startswith("https://"):
             identity["workSessionUrl"] = agent["workSessionUrl"]
+        # Where this app's hooks and log readers report what a thread consumed (2026-10-26).
+        if isinstance(agent.get("agentUsageUrl"), str) and agent["agentUsageUrl"].startswith("https://"):
+            identity["agentUsageUrl"] = agent["agentUsageUrl"]
+        # Where this computer holds its wake channel (wake_channel.py); an older service names none.
+        if isinstance(agent.get("wakeChannelUrl"), str) and agent["wakeChannelUrl"].startswith("https://"):
+            identity["wakeChannelUrl"] = agent["wakeChannelUrl"]
+        # Where this app's agent claims the messages and stops of its threads (2026-10-26).
+        if isinstance(agent.get("threadCommandUrl"), str) and agent["threadCommandUrl"].startswith("https://"):
+            identity["threadCommandUrl"] = agent["threadCommandUrl"]
+        if isinstance(agent.get("threadSyncUrl"), str) and agent["threadSyncUrl"].startswith("https://"):
+            identity["threadSyncUrl"] = agent["threadSyncUrl"]
         if _read_json(self.identity_path) != identity:
             _write_json(self.identity_path, identity)
         return identity

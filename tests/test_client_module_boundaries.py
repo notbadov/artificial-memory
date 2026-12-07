@@ -18,6 +18,7 @@ import builtins
 import json
 import os
 import re
+import shutil
 import string
 import subprocess
 import symtable
@@ -115,18 +116,39 @@ def undefined_globals(source: str, bound: set[str] | frozenset[str] = frozenset(
         for symbol in table.get_symbols():
             if symbol.is_referenced() and (table is top or symbol.is_global()):
                 used.add(symbol.get_name())
-    return sorted(used - module_level_names(source) - set(bound) - set(dir(builtins)) - MODULE_NAMES)
+    # Newer compilers synthesize symbols for deferred annotations. An explicit
+    # read of a symbol of that name must still pass through the same check.
+    written_reads = {node.id for node in ast.walk(ast.parse(source))
+                     if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load)}
+    return sorted((used & written_reads) - module_level_names(source) - set(bound) - set(dir(builtins)) - MODULE_NAMES)
+
+
+ZSTD_IMPORTS = {"compression.zstd", "backports.zstd"}
 
 
 def imported_modules(source: str) -> list[tuple[str, bool]]:
-    """(top-level module, imported inside a function) for every import statement of the file.
-    A relative import is reported as ".": a flat client directory is not a package."""
+    """(module, imported inside a function) for every import statement of the file.
+    Report unpaired relative imports as ".": the installed client is a flat directory."""
     found: list[tuple[str, bool]] = []
 
     def visit(node: ast.AST, inside_function: bool) -> None:
         for child in ast.iter_child_nodes(node):
+            if isinstance(child, ast.If) and isinstance(child.test, ast.Name) and child.test.id == "__package__":
+                # The same sibling can be imported relatively in a checkout and by
+                # its flat name after installation. Both branches must bind the same names.
+                if len(child.body) == len(child.orelse) == 1:
+                    packaged, flat = child.body[0], child.orelse[0]
+                    if (isinstance(packaged, ast.ImportFrom) and isinstance(flat, ast.ImportFrom)
+                            and packaged.level == 1 and flat.level == 0 and flat.module
+                            and flat.module.isidentifier() and packaged.module == flat.module
+                            and [ast.dump(n) for n in packaged.names] == [ast.dump(n) for n in flat.names]):
+                        found.append((flat.module, inside_function))
+                        continue
             if isinstance(child, ast.Import):
                 found.extend((alias.name.split(".")[0], inside_function) for alias in child.names)
+            elif isinstance(child, ast.ImportFrom) and child.level == 0 and child.module in {"compression", "backports"}:
+                # Keep the exact submodule: permitting the decoder must not permit other imports.
+                found.extend((f"{child.module}.{alias.name}", inside_function) for alias in child.names)
             elif isinstance(child, ast.ImportFrom):
                 found.append((".", inside_function) if child.level or not child.module
                              else (child.module.split(".")[0], inside_function))
@@ -134,6 +156,12 @@ def imported_modules(source: str) -> list[tuple[str, bool]]:
 
     visit(ast.parse(source), False)
     return found
+
+
+def required_imports(file_name: str, source: str) -> list[tuple[str, bool]]:
+    # Only one of these lazy decoder imports needs to resolve. LayoutTests exercises the reader.
+    return [(module, inside) for module, inside in imported_modules(source)
+            if not (file_name == "sync_usage.py" and inside and module in ZSTD_IMPORTS)]
 
 
 def not_standard(modules) -> set[str]:
@@ -165,7 +193,7 @@ def part_import_problems(declared: dict[str, tuple[str, ...]], parts: dict[str, 
     entry = Path(ENTRY).stem
     earlier: set[str] = set()
     for file_name in declared:
-        for module in sorted(not_standard(module for module, _ in imported_modules(parts[file_name]))):
+        for module in sorted(not_standard(module for module, _ in required_imports(file_name, parts[file_name]))):
             if module == entry:
                 problems.append(f"{file_name} imports the entry point")
             elif module not in earlier | siblings:
@@ -202,10 +230,10 @@ class NameTests(unittest.TestCase):
     def test_the_check_sees_a_name_that_stayed_behind_when_a_function_moved(self):
         part = ("import os\n\n\n"
                 "def moved(path: Annotated) -> Returned:\n"
-                "    limit: Local = LIMIT\n"
+                "    limit = LIMIT\n"
                 "    return [helper(item) for item in os.listdir(path)][:limit] + (lambda: later)()\n\n\n"
                 "class Kept(Base):\n"
-                "    value = default()\n")
+                "    value: Local = default()\n")
         self.assertEqual(undefined_globals(part),
                          ["Annotated", "Base", "LIMIT", "Local", "Returned", "default", "helper", "later"])
         whole = ("from typing import Annotated, Any as Returned\n"
@@ -217,6 +245,8 @@ class NameTests(unittest.TestCase):
         entry = "def run():\n    return moved('.')\n"
         self.assertEqual(undefined_globals(entry), ["moved"])
         self.assertEqual(undefined_globals(entry, {"moved"}), [])
+        self.assertEqual(undefined_globals("def read(): return __conditional_annotations__"),
+                         ["__conditional_annotations__"])
 
     def test_every_name_taken_from_a_part_lives_there_and_only_there(self):
         declared = sync_client.MANAGED_CLIENT_PARTS
@@ -317,6 +347,19 @@ class PartRuleTests(unittest.TestCase):
             "sync_base.py imports sync_rules", "sync_rules.py imports .", "sync_rules.py imports requests",
             "sync_rules.py imports the entry point"])
 
+    def test_package_and_installed_imports_must_select_the_same_sibling(self):
+        pair = "if __package__:\n    from .sibling import run\nelse:\n    from sibling import run"
+        self.assertEqual(imported_modules(pair), [("sibling", False)])
+        for different in (pair.replace(".sibling", "..sibling"), pair.replace("from sibling", "from other"),
+                          pair.replace("run\nelse", "alternate\nelse"), pair.replace("__package__", "other")):
+            self.assertIn((".", False), imported_modules(different))
+
+    def test_decoder_alternatives_are_specific_to_lazy_usage_imports(self):
+        source = "from backports import zstd\ndef read():\n    from backports import zstd, unexpected\n"
+        self.assertEqual(required_imports("sync_usage.py", source),
+                         [("backports.zstd", False), ("backports.unexpected", True)])
+        self.assertEqual(required_imports("other.py", source), imported_modules(source))
+
     def test_a_file_of_the_client_needs_only_the_client_to_be_imported(self):
         # While a file is imported it may reach the standard library and the other files of the
         # client: the self-check imports each of them in a directory that holds nothing else.
@@ -326,13 +369,15 @@ class PartRuleTests(unittest.TestCase):
         client = {Path(name).stem for name in sources}
         outside: set[tuple[str, str, str]] = set()
         for name in sorted(sources):
-            for module, inside in imported_modules(sources[name].read_text(encoding="utf-8")):
+            for module, inside in required_imports(name, sources[name].read_text(encoding="utf-8")):
                 if module not in sys.stdlib_module_names and module not in client | {"common"}:
                     outside.add((name, module, "inside a function" if inside else "while imported"))
         # Everything else a file of the client reaches for. Each line is a decision: the keys of
         # the app agents and the signature of a release need the interpreter's cryptography,
-        # which every interpreter that runs the client is given.
+        # which every interpreter that runs the client is given. The work dispatcher signs its
+        # sessions with the same key store.
         self.assertEqual(outside, {("agent_identity.py", "cryptography", "while imported"),
+                                   ("agent_work_dispatcher.py", "cryptography", "while imported"),
                                    ("release_transport.py", "cryptography", "inside a function")})
 
 
@@ -609,6 +654,40 @@ class TwoLayouts(unittest.TestCase):
         return Path(self.enterContext(tempfile.TemporaryDirectory()))
 
 
+class ThreadReaderIsOptional(TwoLayouts):
+    """The four-connector release (dd0539a6) has no sync_thread_messages.py. Whatever starts the
+    client of such a release must keep working, so no other file may need the reader."""
+
+    READER = "sync_thread_messages.py"
+
+    def test_a_client_that_does_not_declare_the_reader_passes_the_self_check_without_it(self):
+        directory = self.fresh_home()
+        for name in sync_client.managed_client_files():
+            if name != self.READER:
+                shutil.copy2(self.installed / name, directory / name)
+        modules = {name: path for name, path in sync_client.MANAGED_CLIENT_MODULES.items() if name != self.READER}
+        with patch.object(sync_client, "MANAGED_CLIENT_MODULES", modules), \
+                patch.object(sys, "path", [str(directory), *sys.path]):
+            answer = sync_client.runtime_self_check(directory)
+        self.assertEqual((answer["status"], answer["complete"], answer["missing"]), ("ok", True, []))
+        self.assertNotIn(self.READER, answer["modules"])
+        self.assertFalse(any(name.startswith("agent_platform_probe_") for name in sys.modules))
+
+    def test_the_reader_is_a_later_file_and_no_other_managed_file_uses_it(self):
+        self.assertIn(self.READER, sync_client.MANAGED_CLIENT_FILES_AFTER_RELEASED)
+        for name, source in client_sources().items():
+            if name not in (self.READER, ENTRY):
+                with self.subTest(file=name):
+                    self.assertNotIn("sync_thread_messages", source.read_text(encoding="utf-8"))
+
+    def test_the_scheduled_launchers_of_the_four_connectors_do_not_start_the_reader(self):
+        # The entry point only declares the file; it never imports or starts it.
+        text = (SCRIPTS / ENTRY).read_text(encoding="utf-8")
+        self.assertEqual([line.strip() for line in text.splitlines() if "sync_thread_messages" in line],
+                         ['"sync_thread_messages.py": "adapters/client/scripts/sync_thread_messages.py",',
+                          '"wake_channel.py", "local_catalog_mcp.py", "deepseek_mcp.py", "sync_thread_messages.py",'])
+
+
 class OutputTests(TwoLayouts):
     """Desktop Companion reads the whole self-check output as one JSON document, and the
     installing client reads the last line of the declaration: a module that prints while it is
@@ -635,11 +714,13 @@ class OutputTests(TwoLayouts):
         self.assertEqual(result.stdout.count("\n"), 1)
         self.assertEqual(json.loads(result.stdout), {
             "status": "ok",
-            "modules": ["agent_identity.py", "control_plane_sync.py", "mcp_bridge.py", "release_transport.py",
-                        "safe_tar.py", "sync_guard.py"],
+            "modules": ["agent_identity.py", "agent_work_dispatcher.py", "control_plane_sync.py", "mcp_bridge.py",
+                        "release_transport.py",
+                        "safe_tar.py", "sync_guard.py", "sync_thread_messages.py", "wake_channel.py"],
             "complete": True, "missing": [],
             "capabilities": ["schedulerCompanion", "disconnect", "appProviders", "consents", "schedulerManual",
-                             "terminalSchedule", "releaseRecovery", "repairOnRequest", "cursorApp"],
+                             "terminalSchedule", "releaseRecovery", "repairOnRequest", "cursorApp", "antigravityApp",
+                             "zcodeApp", "appAgentEnrollment", "connectionCheck"],
         })
 
     def test_the_release_declares_the_files_it_always_declared_and_its_parts(self):
@@ -657,10 +738,15 @@ class OutputTests(TwoLayouts):
             "safe_tar.py": "adapters/common/safe_tar.py",
             "agent_identity.py": "adapters/client/scripts/agent_identity.py",
             "mcp_bridge.py": "adapters/client/scripts/mcp_bridge.py",
+            "agent_work_dispatcher.py": "adapters/agent-work/agent_work_dispatcher.py",
+            "wake_channel.py": "adapters/client/scripts/wake_channel.py",
+            "sync_thread_messages.py": "adapters/client/scripts/sync_thread_messages.py",
             "install_project_context_mcp.py": "tools/install_project_context_mcp.py",
             "install_agent_memory_mcp.py": "tools/install_agent_memory_mcp.py",
             "install_managed_mcp_servers.py": "tools/install_managed_mcp_servers.py",
+            "local_catalog_mcp.py": "tools/local_catalog_mcp.py",
             "install_app_agent_channels.py": "tools/install_app_agent_channels.py",
+            "deepseek_mcp.py": "tools/deepseek_mcp.py",
             # The parts of the entry point, in the order it binds them.
             "sync_messages.py": "adapters/client/scripts/sync_messages.py",
             "sync_launch_guard.py": "adapters/client/scripts/sync_launch_guard.py",
@@ -671,14 +757,22 @@ class OutputTests(TwoLayouts):
             "sync_projects.py": "adapters/client/scripts/sync_projects.py",
             "sync_launchers.py": "adapters/client/scripts/sync_launchers.py",
             "sync_schedule.py": "adapters/client/scripts/sync_schedule.py",
+            "sync_usage.py": "adapters/client/scripts/sync_usage.py",
+            "sync_activation_folders.py": "adapters/client/scripts/sync_activation_folders.py",
+            "sync_footprint.py": "adapters/client/scripts/sync_footprint.py",
+            "sync_zcode_hooks.py": "adapters/client/scripts/sync_zcode_hooks.py",
             "sync_disconnect.py": "adapters/client/scripts/sync_disconnect.py",
+            "sync_connection_check.py": "adapters/client/scripts/sync_connection_check.py",
+            "sync_activation.py": "adapters/client/scripts/sync_activation.py",
             "sync_codex_versions.py": "adapters/client/scripts/sync_codex_versions.py",
             "sync_mcp.py": "adapters/client/scripts/sync_mcp.py",
             "sync_app_agents.py": "adapters/client/scripts/sync_app_agents.py",
             "sync_skills.py": "adapters/client/scripts/sync_skills.py",
             "sync_release.py": "adapters/client/scripts/sync_release.py",
+            "sync_project_checkouts.py": "adapters/client/scripts/sync_project_checkouts.py",
+            "sync_agent_work.py": "adapters/client/scripts/sync_agent_work.py",
         })
-        self.assertEqual(list(declared["files"])[-15:], list(sync_client.MANAGED_CLIENT_PARTS))
+        self.assertEqual(list(declared["files"])[-23:], list(sync_client.MANAGED_CLIENT_PARTS))
         for name, relative in declared["files"].items():
             self.assertRegex(name, r"\A[A-Za-z0-9_]+\.py\Z")
             self.assertTrue((self.release / relative).is_file(), relative)
@@ -693,7 +787,7 @@ class LayoutTests(TwoLayouts):
     def lazily_imported(self) -> list[str]:
         sources = [SCRIPTS / ENTRY, *part_sources().values()]
         modules = {module for path in sources
-                   for module, inside in imported_modules(path.read_text(encoding="utf-8")) if inside}
+                   for module, inside in required_imports(path.name, path.read_text(encoding="utf-8")) if inside}
         return sorted(not_standard(modules))
 
     def test_what_the_entry_point_imports_inside_functions_is_found_in_both_layouts(self):
@@ -706,6 +800,21 @@ class LayoutTests(TwoLayouts):
             with self.subTest(layout=layout):
                 result = run_python(code, directory / ENTRY, *modules, home=self.home)
                 self.assertEqual((result.returncode, result.stdout.strip()), (0, "[]"), result.stderr[-2000:])
+
+    def test_both_layouts_can_read_a_zstd_rollout(self):
+        # Standard Zstandard frame containing the two bytes b"42". No encoder from the
+        # test process is used: the installed reader must find its own decoder.
+        packed = self.home / "fixture.jsonl.zst"
+        packed.write_bytes(bytes.fromhex("28b52ffd20021100003432"))
+        code = LOAD_ENTRY + """
+import sync_usage
+with sync_usage._open_rollout(Path(sys.argv[2])) as stream:
+    assert stream.read() == b"42"
+"""
+        for directory in (self.release_scripts, self.installed):
+            with self.subTest(layout=directory.name):
+                result = run_python(code, directory / ENTRY, packed, home=self.home)
+                self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_the_first_run_from_a_release_places_the_instruction_rules(self):
         # Seen in this layout: `from install_managed_mcp_servers import atomic_write` raised

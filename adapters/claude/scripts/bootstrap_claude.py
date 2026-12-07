@@ -29,6 +29,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--external-skill-reconciliation-receipt", type=Path)
     parser.add_argument("--skip-memory", action="store_true")
     parser.add_argument("--skill-delivery-manifest", type=Path)
+    # The interpreter the platform's hooks name (agent_platform_core.hook_interpreter).
+    parser.add_argument("--python", default=sys.executable)
     return parser.parse_args()
 
 
@@ -91,6 +93,7 @@ def main() -> None:
             "--codex-config", str(args.codex_config),
             "--bin-dir", str(args.bin_dir),
             "--release-manifest", str(bundle_root / "manifest.json"),
+            "--python", str(args.python),
         ]
         if args.external_skill_state_manifest is not None:
             command.extend(["--external-skill-state-manifest", str(args.external_skill_state_manifest)])

@@ -178,6 +178,10 @@ def validate_external_skill_registry(value: object, platform_root: Path | None =
             repository = upstream.get("repository")
             if not isinstance(repository, str) or github_repository_slug(repository) is None:
                 errors.append(f"{label}.upstream.repository must be a canonical GitHub HTTPS URL")
+            if "packageManifest" in upstream and not re.fullmatch(r"[A-Za-z0-9_-]+[.]txt", str(upstream["packageManifest"])):
+                errors.append(f"{label}.upstream.packageManifest must be a relative text filename")
+            if "skillPath" in upstream and not re.fullmatch(r"(?:[A-Za-z0-9_-]+/)*SKILL[.]md", str(upstream["skillPath"])):
+                errors.append(f"{label}.upstream.skillPath must point to a relative SKILL.md")
             pinned = upstream.get("pinnedCommit")
             if not isinstance(pinned, str) or not COMMIT_SHA.fullmatch(pinned):
                 errors.append(f"{label}.upstream.pinnedCommit must be a full lowercase commit SHA")

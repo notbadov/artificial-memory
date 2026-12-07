@@ -5,7 +5,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"$HOME/.claude/agent-platform/scripts/learning_gate_hook.py\""
+            "command": "@python@ \"$HOME/.claude/agent-platform/scripts/learning_gate_hook.py\""
           }
         ]
       }
@@ -15,7 +15,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"$HOME/.claude/agent-platform/scripts/learning_gate_hook.py\""
+            "command": "@python@ \"$HOME/.claude/agent-platform/scripts/learning_gate_hook.py\""
           }
         ]
       }
@@ -25,7 +25,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"$HOME/.claude/agent-platform/scripts/learning_gate_hook.py\""
+            "command": "@python@ \"$HOME/.claude/agent-platform/scripts/learning_gate_hook.py\""
           }
         ]
       }

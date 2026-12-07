@@ -99,12 +99,25 @@ MANAGED_CLIENT_MODULES = {
     # The app agents' identity and the local bridge each app starts for every channel.
     "agent_identity.py": "adapters/client/scripts/agent_identity.py",
     "mcp_bridge.py": "adapters/client/scripts/mcp_bridge.py",
+    # Started as an app's own agent by the job sync_agent_work.py keeps («брать готовые задачи»).
+    "agent_work_dispatcher.py": "adapters/agent-work/agent_work_dispatcher.py",
+    # The wake channel the dispatcher holds, and a computer without one holds by itself.
+    "wake_channel.py": "adapters/client/scripts/wake_channel.py",
+    "sync_thread_messages.py": "adapters/client/scripts/sync_thread_messages.py",
 }
+# Managed files an earlier release a computer may return to does not carry. That release
+# installs the files it declares, so these are delivered with the releases that have them and
+# never required by the release gate of control_plane_sync.py.
+MANAGED_CLIENT_FILES_AFTER_RELEASED = frozenset({
+    "wake_channel.py", "local_catalog_mcp.py", "deepseek_mcp.py", "sync_thread_messages.py",
+})
 MANAGED_CLIENT_TOOLS = {
     "install_project_context_mcp.py": "tools/install_project_context_mcp.py",
     "install_agent_memory_mcp.py": "tools/install_agent_memory_mcp.py",
     "install_managed_mcp_servers.py": "tools/install_managed_mcp_servers.py",
+    "local_catalog_mcp.py": "tools/local_catalog_mcp.py",
     "install_app_agent_channels.py": "tools/install_app_agent_channels.py",
+    "deepseek_mcp.py": "tools/deepseek_mcp.py",
 }
 # Files that hold functions of this entry point: part file -> the names taken from it, in the
 # order the parts depend on each other. A part lives next to this file in a release and in an
@@ -122,7 +135,7 @@ MANAGED_CLIENT_PARTS: dict[str, tuple[str, ...]] = {
                              "copy_busy", "remove_busy", "read_busy", "copy_into_place",
                              "replace_previous_runtime", "retry_busy", "held_client_file"),
     "sync_base.py": ("iso_now", "client_platform", "required_client_token", "read_receipt", "skills_digest",
-                     "app_chosen", "note_app_failure",
+                     "app_chosen", "note_app_failure", "AppHomes", "person_app_homes", "app_homes", "app_root",
                      "state_digest", "_private_write_text", "_write_json_atomic", "_read_local_json",
                      "installer_accepts", "release_transport", "hold_release_transport"),
     "sync_rules.py": ("RULE_BLOCK_ID", "RULE_BLOCK", "MAX_RULE_BLOCKS_BYTES", "instruction_rule_blocks",
@@ -155,12 +168,40 @@ MANAGED_CLIENT_PARTS: dict[str, tuple[str, ...]] = {
     # The hourly job itself. It reads the receipt of a run, which this file writes, and holds
     # what has to wait until that receipt is written.
     "sync_schedule.py": ("SCHEDULED_TASK_SCHEMA_VERSION", "WINDOWS_LAUNCHER_REVISION", "MACOS_LAUNCHER_REVISION",
-                         "LOCAL_RUN_RECEIPT_VERSION", "scheduled_task_name", "scheduled_task_receipt_path",
+                         "LOCAL_RUN_RECEIPT_VERSION", "client_directory", "scheduled_task_name", "scheduled_task_receipt_path",
                          "scheduled_task_fingerprint", "scheduled_task_is_current", "scheduled_task_report",
                          "launch_agent_label", "launch_agent_path", "_AT_EXIT_COMMANDS", "run_deferred_commands",
                          "retire_legacy_job", "record_schedule_owner", "retire_terminal_schedule",
                          "install_scheduled_task", "read_local_run_receipt", "LOCAL_OUTCOME_CODE",
                          "companion_scheduler_report", "manual_scheduler_report", "ensure_scheduled_task"),
+    # Whether every Codex here accepts "writes"; the managed servers below are written by it.
+    "sync_codex_versions.py": ("WRITES_APPROVAL_SINCE", "CODEX_APPROVAL_RECORD", "codex_binaries",
+                               "check_codex_versions", "managed_servers_for_codex"),
+    # Which folder of the computer is which project, for the dispatchers below.
+    "sync_project_checkouts.py": ("CHECKOUT_STATUSES", "CHECKOUT_SOURCES", "repository_identity", "git_remotes",
+                                  "checkout_of", "app_folders", "code_folders", "resolve_checkouts",
+                                  "desired_checkout_projects", "local_checkouts", "write_checkouts"),
+    # The work dispatcher of each app the owner set to take ready tasks; before the
+    # disconnect, which stops them.
+    "sync_agent_work.py": ("AGENT_WORK_APPS", "AGENT_WORK_SUPPORTED", "agent_work_root", "agent_work_projects",
+                           "dispatcher_label", "dispatcher_plist", "claude_places", "provider_program", "dispatcher_command",
+                           "launch_agent_source", "read_status", "job_state", "apply_agent_work_projects",
+                           "apply_agent_work", "stop_agent_work"),
+    # What the threads of Codex and Claude Code consumed, read from their own logs and sent
+    # with each app's agent session. It imports nothing of the client but the agent's identity.
+    "sync_usage.py": ("report_agent_usage",),
+    # Artificial Memory in the selected project folders only: what a folder gets from the private
+    # home, and what it gave back when it leaves. It imports nothing of the client: the work
+    # dispatchers and the disconnect use it too.
+    "sync_activation_folders.py": ("SCOPES", "activation_root", "staging_home", "read_state", "write_state",
+                              "activate_folder", "deactivate_folder", "apply_selected", "clear_selected"),
+    # What the platform puts on a computer, app by app and in either activation scope, and how
+    # each place is taken away again: shown before a connection, removed when it ends, and taken
+    # out of the apps' homes when the computer moves to the selected projects.
+    "sync_footprint.py": ("FOOTPRINT_VERSION", "footprint_document", "remove_platform_footprint"),
+    # The one reading of ZCode's hooks: the ZCode adapter of a release places and removes them
+    # with it, and the disconnect below takes them out. It imports nothing of the client.
+    "sync_zcode_hooks.py": ("ZCodeHooksError", "remove_platform_hooks"),
     # What ending a connection removes, and the command that ends one: it also removes the
     # hourly job, so it is declared after the schedule.
     "sync_disconnect.py": ("ACCESS_CONFIG_KEYS", "ACCESS_DIRECTORIES", "ACCESS_CLIENT_FILES",
@@ -168,11 +209,17 @@ MANAGED_CLIENT_PARTS: dict[str, tuple[str, ...]] = {
                            "_jsonc_tokens", "remove_jsonc_properties", "_without_jsonc_comments",
                            "remove_opencode_jsonc_access", "KIMI_MANAGED_KEYS_FILE", "remove_kimi_access",
                            "_claude_desktop_configs", "_is_bridge_entry", "_POWERSHELL_WORD", "is_cursor_platform_hook",
-                           "remove_cursor_hooks", "remove_cursor_access", "remove_local_access",
+                           "remove_cursor_hooks", "remove_cursor_access", "remove_config_access", "remove_local_access",
                            "disconnect"),
-    # Whether every Codex here accepts "writes"; the managed servers below are written by it.
-    "sync_codex_versions.py": ("WRITES_APPROVAL_SINCE", "CODEX_APPROVAL_RECORD", "codex_binaries",
-                               "check_codex_versions", "managed_servers_for_codex"),
+    # Whether each app reaches tasks, memory and project context through the entries in its
+    # config, started as the app starts them (the desktop application's "Проверить").
+    "sync_connection_check.py": ("CONNECTION_CHECK_VERSION", "CONNECTION_CHECK_FILE", "check_connection",
+                                 "print_connection_check"),
+    # Every project or the selected ones: where a run installs, and the selected folders given
+    # what was installed (the activation tool next to this file does the writing).
+    "sync_activation.py": ("ACTIVATION_SCOPES", "DEFAULT_ACTIVATION_SCOPE", "PROJECT_APPS", "desired_activation",
+                           "enter_activation_scope", "activation_changes", "project_apps", "apply_activation",
+                           "retire_person_homes", "clear_activation"),
     "sync_mcp.py": ("fetch_project_context_credential", "fetch_agent_memory_credential",
                     "fetch_managed_mcp_credential", "project_context_token_from_codex",
                     "project_context_token_from_claude", "project_context_provider_tokens",
@@ -184,8 +231,9 @@ MANAGED_CLIENT_PARTS: dict[str, tuple[str, ...]] = {
                     "configure_project_context", "agent_memory_requires_update", "resolve_agent_memory_credential",
                     "configure_agent_memory", "kimi_is_installed", "configure_managed_mcp_servers", "note_restart_required",
                     "cursor_has_managed_entries",
-                    "apply_mcp_inventory"),
-    "sync_app_agents.py": ("APP_AGENT_SERVICE_REASON", "KIMI_APP_AGENT_CHANNELS", "claude_desktop_config",
+                    "apply_mcp_inventory", "merged_inventory"),
+    "sync_app_agents.py": ("APP_AGENT_SERVICE_REASON", "KIMI_APP_AGENT_CHANNELS", "kimi_app_agent_channels",
+                           "NO_PROJECT_FOLDERS", "claude_desktop_config",
                            "claude_desktop_running", "installed_local_apps",
                            "remove_app_agent_channels", "record_current_connection", "retire_stale_app_agents",
                            "configure_app_agent_channels"),
@@ -194,8 +242,10 @@ MANAGED_CLIENT_PARTS: dict[str, tuple[str, ...]] = {
                        "FOLLOWER_APPS", "cursor_root", "EMPTY_SKILLS_DIGEST", "follower_app_reports",
                        "follower_apps_need_update",
                        "_report_of", "_confirm_follower", "mirrored_skill_roots", "apply_local_skills",
-                       "MIRRORED_PLATFORM_STATE", "mirrored_platform_commands", "apply_mirrored_platform",
-                       "apply_mirrored_skills"),
+                       "MIRRORED_PLATFORM_STATE", "mirrored_platform_state", "kimi_managed_mirror",
+                       "mirrored_platform_commands", "KIMI_DESKTOP_STATE", "kimi_desktop_homes", "apply_kimi_desktop",
+                       "apply_mirrored_platform", "apply_mirrored_skills",
+                       "merged_inventories"),
     # One app of run_installers; the order around it is still defined below.
     "sync_release.py": ("needs_update", "RELEASE_PROVIDERS", "install_release_into_app"),
 }
@@ -258,7 +308,7 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser()
     parser.add_argument("--client-id")
     parser.add_argument("--display-name")
-    parser.add_argument("--provider", action="append", choices=("codex", "claude", "kimi", "opencode", "cursor"))
+    parser.add_argument("--provider", action="append", choices=("codex", "claude", "kimi", "opencode", "cursor", "antigravity", "zcode", "claude-desktop", "deepseek", "kiro", "kiro-crew"))
     parser.add_argument("--update-policy", choices=("automatic", "manual"), default="automatic")
     parser.add_argument(
         "--control-plane-url",
@@ -300,6 +350,11 @@ def parse_args() -> argparse.Namespace:
         help="Agree to a skill with programs or to a server with automatic approval that waits on this computer",
     )
     parser.add_argument("--pending-consents", action="store_true", help="List what waits for the owner's agreement")
+    parser.add_argument(
+        "--check-connection", action="store_true",
+        help="Start every app's channels the way the app does and say whether tasks, memory and project context "
+             "answer (the apps named with --provider, or every app the channels were written into)",
+    )
     parser.add_argument(
         "--scheduler", choices=("os", "companion", "manual"), default="os",
         help="companion: Desktop Companion starts every run, so no launchd or Task Scheduler entry is kept; "
@@ -353,7 +408,9 @@ def desired_state(args: argparse.Namespace, client_id: str, display_name: str, p
         "displayName": display_name, "hostname": platform.node(),
         "platform": client_platform(), "providers": providers, "updatePolicy": args.update_policy,
         # This installer writes Kimi, OpenCode and Cursor entries; older ones reject those targets.
-        "capabilities": ["managedMcpMirror", "managedMcpCursor", "appAgents", "appAgentChannels", "organizationSkills", "personalSkills", "pluginSkills", "mcpInventory", "instructionRules"],
+        "capabilities": ["catalogMcpStdio", "managedMcpMirror", "managedMcpCursor", "managedMcpAntigravity", "appAgents", "appAgentChannels", "organizationSkills", "personalSkills", "pluginSkills", "mcpInventory", "instructionRules", "agentWork",
+                         # The scope of selected projects (sync_activation.py), 2026-10-20.
+                         "activationScope"],
     })
 
 
@@ -369,7 +426,13 @@ def atomic_copy(source: Path, destination: Path) -> None:
 CLIENT_CAPABILITIES = ("schedulerCompanion", "disconnect", "appProviders", "consents", "schedulerManual",
                        "terminalSchedule", "releaseRecovery", "repairOnRequest",
                        # Cursor is an app this client can be started with (2026-10-15).
-                       "cursorApp")
+                       "cursorApp",
+                       # Antigravity too (2026-10-21).
+                       "antigravityApp",
+                       # ZCode too (2026-10-23).
+                       "zcodeApp", "appAgentEnrollment",
+                       # --check-connection: every app's channels, started the way the app starts them.
+                       "connectionCheck")
 
 
 class ClientRuntimeProbeFailed(RuntimeError):
@@ -411,7 +474,11 @@ def runtime_self_check(directory: Path) -> dict:
     for name in MANAGED_CLIENT_MODULES:
         spec = importlib.util.spec_from_file_location(f"agent_platform_probe_{Path(name).stem}", directory / name)
         module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
+        sys.modules[spec.name] = module
+        try:
+            spec.loader.exec_module(module)
+        finally:
+            sys.modules.pop(spec.name, None)
     # The desktop application reads the capabilities before it takes the schedule over. An
     # installing client reads "complete" and refuses a staged client that answers false, so the
     # answer keeps both fields although a client that reaches this line lacks nothing.
@@ -574,6 +641,22 @@ def install_managed_runtime(platform_root: Path, managed_dir: Path) -> None:
 
 
 LAUNCHER_EVENT_TIME = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
+# Why a run Desktop Companion drove failed before this client could start (`CompanionFailure`
+# in the Companion's sync_status.rs): codes only, kept equal to it and to Control Plane's
+# sync_health.COMPANION_FAILURE_CODES by the repository's contract test of these codes.
+COMPANION_FAILURE_CODES = frozenset({
+    "runtime_connection_unavailable",
+    "runtime_server_error",
+    "runtime_verification_failed",
+    "runtime_installation_failed",
+    "credential_unavailable",
+    "trust_changed",
+    "trust_unknown",
+    "install_failed",
+    "sync_start_failed",
+    "apps_need_update",
+})
+COMPANION_FAILURE_FILE = "companion-failure.json"
 # How many lines the events file had when this run read it, by path.
 _LAUNCHER_EVENT_LINES_READ: dict[str, int] = {}
 
@@ -635,6 +718,35 @@ def clear_launcher_events(client_root: Path | None = None) -> None:
         pass
 
 
+def read_companion_failure(client_root: Path | None = None) -> dict | None:
+    """The last failure Desktop Companion recorded before this client could start: its code and
+    time, and only when the record is exactly that (anything else in it is never sent on)."""
+    path = (client_root or Path.home() / ".agent-platform" / "client") / COMPANION_FAILURE_FILE
+    try:
+        if path.stat().st_size > 1024:
+            return None
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if (isinstance(value, dict) and set(value) == {"version", "code", "at"}
+            and value["version"] == 1 and value["code"] in COMPANION_FAILURE_CODES
+            and isinstance(value["at"], str) and LAUNCHER_EVENT_TIME.fullmatch(value["at"])):
+        return {"code": value["code"], "at": value["at"]}
+    return None
+
+
+def clear_companion_failure(reported: dict, client_root: Path | None = None) -> None:
+    """Forget the record once Control Plane accepted the report that carried it; a newer
+    failure Companion wrote meanwhile stays for the next report."""
+    root = client_root or Path.home() / ".agent-platform" / "client"
+    if read_companion_failure(root) != reported:
+        return
+    try:
+        (root / COMPANION_FAILURE_FILE).unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
 def prune_retired_client_files(managed_dir: Path) -> None:
     for name in RETIRED_CLIENT_FILES:
         remove_busy(managed_dir / name)
@@ -652,6 +764,16 @@ def record_local_outcome(stage: object, reason: object = None) -> None:
             _LOCAL_OUTCOME[key] = value
 
 
+def safe_error_reason(error: BaseException, prefix: str) -> str:
+    """A fixed error class only: exception messages can contain credentials or paths."""
+    kind = next((code for cls, code in (
+        (FileNotFoundError, "file_missing"), (PermissionError, "permission_denied"),
+        (TimeoutError, "timeout"), (ConnectionError, "connection_error"),
+        (OSError, "os_error"), (SystemExit, "exit"),
+    ) if isinstance(error, cls)), "unexpected_error")
+    return f"{prefix}_{kind}"
+
+
 def _diagnostic_for_exit(exit_code: int, detail: object = None) -> tuple[str, str | None]:
     if exit_code == 0:
         return "ok", None
@@ -664,6 +786,9 @@ def run_main_with_receipt() -> int:
         # A runtime probe is not a sync run and must not overwrite the client's run receipt.
         # Nor can it replace the client, so nothing looks for a follow-up run: the declaration
         # of a release is answered with no part bound, and that look reads through one.
+        return main_once()
+    if "--check-connection" in sys.argv[1:]:
+        # A question about the apps, not a sync run: no run receipt, nothing to follow up.
         return main_once()
     client_id = None
     for index, value in enumerate(sys.argv[:-1]):
@@ -680,7 +805,12 @@ def run_main_with_receipt() -> int:
     except SystemExit as error:
         detail = error.code
         exit_code = error.code if isinstance(error.code, int) else 1
-    except Exception:
+    except Exception as error:
+        # An exception before control_plane_sync has a stage used to leave only
+        # "sync_failed" in the receipt. Keep a bounded class, never exception text,
+        # paths or credentials, so an early failure can be investigated locally.
+        if not _LOCAL_OUTCOME.get("stage"):
+            record_local_outcome("client_entry", safe_error_reason(error, "entry"))
         exit_code = 1
     exit_code = exit_code if isinstance(exit_code, int) and 0 <= exit_code <= 255 else 1
     code, action = _diagnostic_for_exit(exit_code, detail)
@@ -694,6 +824,11 @@ def run_main_with_receipt() -> int:
         "action": action,
     }
     if _LOCAL_OUTCOME.get("skipped") == "busy":
+        return exit_code
+    if "--disconnect" in sys.argv[1:] and exit_code == 0:
+        # The disconnect removed the run receipt with the rest of the connection: one written
+        # now would speak for a connection that has ended.
+        run_deferred_commands()
         return exit_code
     if exit_code != 0:
         receipt.update({key: _LOCAL_OUTCOME[key] for key in ("stage", "reason") if key in _LOCAL_OUTCOME})
@@ -825,6 +960,8 @@ def main_once() -> int:
         except OSError:
             print(json.dumps({"version": 1, "items": []}))
         return 0
+    if getattr(args, "check_connection", False):
+        return print_connection_check(args.provider)
     if getattr(args, "grant_consent", None):
         granted = grant_consent(args.grant_consent)
         print(json.dumps({"granted": granted}))
@@ -885,7 +1022,8 @@ def main_locked(args: argparse.Namespace, started_at: float) -> int:
     display_name = args.display_name or hostname
     try:
         desired = desired_state(args, client_id, display_name, providers)
-    except (Exception, SystemExit):
+    except (Exception, SystemExit) as error:
+        record_local_outcome("desired_state", safe_error_reason(error, "desired_state"))
         print(json.dumps({"clientId": client_id, "status": "failed", "phase": "desired_state",
                           "message": text("desired_state_failed"), "messageLanguage": language()}, ensure_ascii=False))
         return 1

@@ -129,7 +129,7 @@ class Computer:
         self.calls.clear()
         with self.patched(platform, runtime):
             receipt = self.sync.install_scheduled_task(self.client / ENTRY, arguments, CLIENT_ID, DISPLAY_NAME,
-                                                       providers, self.client)
+                                                       providers, home=self.home)
             fingerprint = self.sync.scheduled_task_fingerprint(self.client / ENTRY, arguments, CLIENT_ID,
                                                                DISPLAY_NAME, providers)
         written = {}

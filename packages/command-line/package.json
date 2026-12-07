@@ -1,6 +1,6 @@
 {
   "name": "artificial-memory",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "Artificial Memory in the terminal: connect a computer, synchronize it, disconnect it",
   "type": "module",
   "bin": {
@@ -10,6 +10,9 @@
     "bin",
     "src/launcher.mjs",
     "src/runtime.mjs",
+    "src/mcp-command.mjs",
+    "src/mcp-public-apps.json",
+    "src/mcp-setup.mjs",
     "src/trust.mjs",
     "README.md"
   ],

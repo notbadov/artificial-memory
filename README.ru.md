@@ -5,7 +5,8 @@
 <h1 align="center">Artificial Memory</h1>
 
 <p align="center">
-  Память проекта, задачи и правила для Codex, Claude Code, Kimi и OpenCode.<br>
+  Память проекта, задачи и правила для ваших ИИ-агентов: Claude Code, Codex, Cursor, Antigravity,<br>
+  Kimi и OpenCode. Скоро — Perplexity, DeepSeek Harness, Grok и Hermes.<br>
   Вы, ваши коллеги и ваши ИИ-агенты работаете в одном пространстве,<br>
   а новый чат начинается там, где закончился прошлый.
 </p>
@@ -45,17 +46,16 @@ Artificial Memory — это сервис: https://artificial-memory.com. В э�
 
 1. **Создайте аккаунт** на https://artificial-memory.com. Вместе с ним появится ваше личное
    пространство.
-2. **Подключите компьютер.** Установите приложение для macOS и Windows со страницы
-   https://app.artificial-memory.com/download или выполните одну команду в терминале (нужен
-   Node.js 18 или новее, больше ничего ставить не надо):
+2. **Подключите компьютер.** На macOS или Windows с Node.js 18 или новее выполните:
 
    ```
    npx artificial-memory connect
    ```
 
-   Команда покажет код из шести цифр и откроет браузер — подтвердите там этот код. Что команда
-   проверяет, что пишет на диск и что отправляет на сервер, по шагам описано на странице
-   https://app.artificial-memory.com/cli.
+   Выберите ИИ-приложения и введите в браузере шесть цифр из терминала.
+   Выполните `npx artificial-memory check`, чтобы проверить доступ каждого приложения к сервисам.
+   [Инструкция для терминала](https://app.artificial-memory.com/cli) · [Companion β с графическим интерфейсом](https://app.artificial-memory.com/download).
+   Чтобы подключить только чат, выберите приложение и адрес MCP в [разделе подключений](https://app.artificial-memory.com/agents?connect=mcp).
 3. **Работайте как раньше.** ИИ-приложения сами читают память проекта и предлагают, что в неё
    записать; вы утверждаете, что останется.
 
@@ -65,7 +65,7 @@ Artificial Memory — это сервис: https://artificial-memory.com. В э�
 flowchart LR
   subgraph computer["Ваш компьютер"]
     launcher["npx artificial-memory"] --> client["Программа синхронизации"]
-    client -- "навыки, правила, подключения" --> apps["Codex · Claude Code · Kimi · OpenCode"]
+    client -- "навыки, правила, подключения" --> apps["Claude Code · Codex · Cursor · Antigravity · Kimi · OpenCode"]
   end
   client <-- "подписанные выпуски, состояние" --> service[("Artificial Memory")]
   apps <-- "память, задачи, контекст проекта (MCP по HTTPS)" --> service
@@ -84,6 +84,7 @@ flowchart LR
 | Команда | Что делает |
 |---|---|
 | `npx artificial-memory connect` | Подключить компьютер: код из шести цифр, подтверждение в браузере. |
+| `npx artificial-memory check` | Проверить доступ к задачам, памяти и контексту для выбранных приложений. |
 | `npx artificial-memory status` | Что подключено, последняя синхронизация, фоновое расписание. |
 | `npx artificial-memory sync` | Синхронизировать сейчас. |
 | `npx artificial-memory consents` | Навыки с программами и серверы, которые ждут вашего разрешения. |
@@ -126,7 +127,7 @@ flowchart LR
   `agent_platform_core` и переменные `AGENT_PLATFORM_*`.
 - **Control Plane** — часть сервиса, которая раздаёт выпуски и принимает состояние каждого
   компьютера.
-- **Desktop Companion** — приложение для компьютера.
+- **Desktop Companion β** — приложение для компьютера.
 - `home-server-2026-09` — идентификатор ключа подписи выпусков, того самого, что в
   [docs/VERIFYING.md](docs/VERIFYING.md).
 

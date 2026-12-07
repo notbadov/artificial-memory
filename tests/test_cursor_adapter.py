@@ -338,11 +338,11 @@ class CursorClientTests(unittest.TestCase):
         self.assertIn("cursor", companion_install.PROVIDERS)
         self.assertIn("cursor", sync_client.FOLLOWER_APPS)
         self.assertIn("cursorApp", sync_client.CLIENT_CAPABILITIES)
-        source = (ROOT / "adapters/client/scripts/sync_client.py").read_text(encoding="utf-8")
-        self.assertIn('choices=("codex", "claude", "kimi", "opencode", "cursor")', source)
-        self.assertIn('"managedMcpCursor"', source)
-        from cli_messages import MESSAGES
-        self.assertIn("cursor", MESSAGES["apps_unknown"][0])
+        with patch.object(sys, "argv", ["sync_client.py", "--provider", "cursor"]):
+            self.assertEqual(sync_client.parse_args().provider, ["cursor"])
+        with self.assertRaises(cli_host.Refusal) as unknown:
+            command_line.chosen_apps(SimpleNamespace(platform="windows"), ["missing-app"])
+        self.assertIn("cursor", str(unknown.exception))
 
     def test_cursor_is_found_on_the_computer_but_never_enrolled_by_discovery(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -529,7 +529,13 @@ class CursorBrokenConfigTests(unittest.TestCase):
                        "mcpServers": [server], "skillDelivery": {"version": 1, "audiences": ["everyone"], "disabled": []}}
             temporary = base / "run"
             temporary.mkdir()
-            with patch.object(Path, "home", return_value=home):
+            # The Codex of this computer is not asked its version: started with the inherited
+            # home, it wrote into ~/.codex of whoever ran the suite.
+            servers_for_codex = sync_client.managed_servers_for_codex
+            asked = Mock(return_value="codex-cli " + ".".join(map(str, sync_client.WRITES_APPROVAL_SINCE)))
+            with patch.object(Path, "home", return_value=home), patch.dict(
+                    sync_client.configure_managed_mcp_servers.__globals__,
+                    {"managed_servers_for_codex": lambda *given, **named: servers_for_codex(*given, **named, run=asked)}):
                 servers = sync_client.configure_managed_mcp_servers(ROOT, args, ["codex"], desired, "mac", temporary)
                 self.assertEqual(servers[0]["providers"], ["codex"])
                 self.assertEqual(args.app_failures, {"cursor": "config_unreadable"})

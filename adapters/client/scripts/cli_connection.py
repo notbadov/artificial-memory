@@ -225,9 +225,12 @@ def redemption_fault(status: int | None, redemption: dict | None) -> str | None:
     return None
 
 
-def authorize(host: Host, name: str, apps: list[str], open_browser: bool) -> dict:
+def authorize(host: Host, name: str, apps: list[str], scope: str, open_browser: bool) -> dict:
     """The browser authorization the desktop application uses, with the confirmation code shown
-    here and typed on the approval page. Returns the redemption."""
+    here and typed on the approval page. Returns the redemption.
+
+    ``scope``: where Artificial Memory is to work on this computer, the person's choice
+    (`activationScope`, as the application sends it); the service keeps it as the computer's."""
     state, verifier = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
     challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode("ascii")).digest()).rstrip(b"=").decode("ascii")
     base = host.api_origin + "/v1/browser-authorizations"
@@ -235,7 +238,7 @@ def authorize(host: Host, name: str, apps: list[str], open_browser: bool) -> dic
         "displayName": name, "hostname": platform.node() or "unknown-device",
         "username": user_name(), "platform": host.platform, "providers": apps,
         "state": state, "codeChallenge": challenge, "codeChallengeMethod": "S256",
-        "redirectUri": CALLBACK_URI, "confirmation": "code",
+        "redirectUri": CALLBACK_URI, "confirmation": "code", "activationScope": scope,
     })
     if status == 404:
         raise Refusal("authorization_unavailable")

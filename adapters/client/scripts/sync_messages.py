@@ -19,6 +19,11 @@ MESSAGES: dict[str, tuple[str, str]] = {
     "rules_malformed": ("instruction rules from the service are malformed",
                         "правила для инструкций, полученные от сервиса, составлены неверно"),
     "rules_not_placed": ("instruction rules: {error}", "правила для инструкций: {error}"),
+    "rules_too_large_for_app": (
+        "the organization's rules with the platform's are over {limit} bytes, more than the app reads of one rule file; "
+        "they were not placed in it",
+        "правила организации вместе с правилами платформы больше {limit} байт — больше, чем приложение читает из одного "
+        "файла правил; в него они не записаны"),
     "withdrawn_list_malformed": ("the release's list of withdrawn releases is malformed",
                                  "список отозванных выпусков в этом выпуске составлен неверно"),
     "release_withdrawn": ("release {release_id} was withdrawn by the platform and is not installed",
@@ -85,6 +90,9 @@ MESSAGES: dict[str, tuple[str, str]] = {
     "stage_scheduled_task": (
         "Could not set up the background check for updates.",
         "Не удалось настроить фоновую проверку обновлений."),
+    "stage_project_activation": (
+        "Could not bring Artificial Memory to the selected projects, or take it out of where it no longer belongs.",
+        "Не удалось включить Artificial Memory в выбранных проектах или убрать его оттуда, где он больше не нужен."),
     "stage_report": (
         "The changes were made, but Control Plane did not confirm that it received the result.",
         "Изменения выполнены, но Control Plane не подтвердил получение результата."),
@@ -153,6 +161,19 @@ MESSAGES: dict[str, tuple[str, str]] = {
         "Настройки MCP приложения (~/.cursor/mcp.json у Cursor) не прочитаны и оставлены как есть ({reason})"),
     "app_without_installer": (
         "This version has no installer for the app", "В этой версии нет установщика для приложения"),
+    # Kimi Desktop's plugin, as it is on disk (sync_skills.apply_kimi_desktop).
+    "kimi_desktop_plugin_missing": (
+        "Kimi Desktop has no working Artificial Memory plugin ({problem}). Close Kimi completely: the next "
+        "synchronization puts the plugin back",
+        "В Kimi Desktop нет рабочего плагина Artificial Memory ({problem}). Закройте Kimi полностью: следующая "
+        "синхронизация вернёт плагин"),
+    "kimi_desktop_plugin_not_restored": (
+        "Kimi Desktop's Artificial Memory plugin could not be put back ({problem}): {reason}",
+        "Плагин Artificial Memory в Kimi Desktop не удалось вернуть ({problem}): {reason}"),
+    "kimi_plugin_unregistered": ("not in Kimi's list of plugins", "его нет в списке плагинов Kimi"),
+    "kimi_plugin_disabled": ("switched off in Kimi", "он выключен в Kimi"),
+    "kimi_plugin_files_missing": ("listed in Kimi, but its files are gone", "он есть в списке Kimi, но его файлов нет"),
+    "kimi_plugin_files_changed": ("its files are not the ones installed", "его файлы не те, что были установлены"),
     "background_check_unconfirmed": ("The background check is not confirmed", "Фоновая проверка не подтверждена"),
     # The hourly job and ending a connection (sync_launchers.py, sync_schedule.py, sync_disconnect.py).
     "keychain_service_invalid": ("The keychain service name is not valid", "Некорректное имя службы связки ключей"),
@@ -188,6 +209,11 @@ MESSAGES: dict[str, tuple[str, str]] = {
         "{service}: это приложение подключено на этом компьютере под другой учётной записью. Откройте здесь "
         "приложение Artificial Memory и нажмите «Синхронизировать сейчас». Если у этого приложения должен "
         "быть доступ, выберите его в карточке компьютера в браузере."),
+    "bridge_agent_clock_window": (
+        "{service}: the session request was outside the allowed time window. Check the date and "
+        "time on this computer, then try again.",
+        "{service}: запрос на сессию вышел за допустимое окно времени. Проверьте дату и время "
+        "на этом компьютере и повторите запрос."),
     "bridge_not_connected": (
         "{service} is not connected for this app. Open the Artificial Memory app on this computer and "
         "synchronize it. Code: {reason}.",

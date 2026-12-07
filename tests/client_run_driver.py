@@ -146,7 +146,7 @@ def main() -> int:
     entry.configure_app_agent_channels = lambda platform_root, args, providers, *_, **__: {
         provider: {"status": "configured"} for provider in providers}
     for name in ("apply_local_skills", "apply_mirrored_platform", "apply_mirrored_skills",
-                 "apply_instruction_rules", "apply_mcp_inventory"):
+                 "apply_instruction_rules", "apply_mcp_inventory", "apply_agent_work"):
         setattr(entry, name, lambda *_, **__: None)
 
     started = subprocess.run

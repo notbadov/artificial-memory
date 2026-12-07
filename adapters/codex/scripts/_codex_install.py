@@ -6,10 +6,18 @@ import io
 import re
 import shutil
 import subprocess
+import sys
 import tarfile
 import tempfile
 import uuid
 from pathlib import Path
+
+# The interpreter of the platform's hooks, one definition for every adapter.
+CORE_PACKAGE_ROOT = Path(__file__).resolve().parents[3] / "packages/python/agent-platform-core"
+if str(CORE_PACKAGE_ROOT) not in sys.path:
+    sys.path.insert(0, str(CORE_PACKAGE_ROOT))
+
+from agent_platform_core.hook_interpreter import interpreter, render_hooks, same_hook  # noqa: E402
 
 
 def directory_checksums(root: Path) -> dict[str, str]:
@@ -323,11 +331,18 @@ def canonical_json(value: object) -> str:
     return json.dumps(value, sort_keys=True, separators=(",", ":"))
 
 
-def install_hooks(fragment_path: Path, hooks_path: Path) -> None:
+def install_hooks(fragment_path: Path, hooks_path: Path, python: str | None = None) -> None:
+    """Put a fragment's entries into hooks.json, each command starting the platform's script with
+    `python` (the installer's own interpreter by default; agent_platform_core.hook_interpreter).
+
+    An entry the platform installed before, with whatever interpreter it named (`python3` of
+    earlier releases), is taken out first: it is the fragment's entry, only older. Every other
+    entry, the person's own and another tool's, stays where it is."""
     fragment = json.loads(fragment_path.read_text(encoding="utf-8"))
     additions = fragment.get("hooks")
     if not isinstance(additions, dict):
         raise SystemExit(f"hooks fragment must contain an object at 'hooks': {fragment_path}")
+    rendered = render_hooks(additions, interpreter(python))
     current = json.loads(hooks_path.read_text(encoding="utf-8")) if hooks_path.exists() else {}
     current_hooks = current.setdefault("hooks", {})
     if not isinstance(current_hooks, dict):
@@ -338,17 +353,20 @@ def install_hooks(fragment_path: Path, hooks_path: Path) -> None:
         destination = current_hooks.setdefault(event_name, [])
         if not isinstance(destination, list):
             raise SystemExit(f"existing hook event is not a list: {event_name}")
-        known = {canonical_json(entry) for entry in destination}
-        for entry in entries:
+        kept = [entry for entry in destination if not any(same_hook(entry, template) for template in entries)]
+        known = {canonical_json(entry) for entry in kept}
+        for entry in rendered[event_name]:
             serialized = canonical_json(entry)
             if serialized not in known:
-                destination.append(entry)
+                kept.append(entry)
                 known.add(serialized)
+        current_hooks[event_name] = kept
     atomic_write_text(hooks_path, json.dumps(current, ensure_ascii=False, indent=2) + "\n")
 
 
 def remove_hooks(fragment_path: Path, hooks_path: Path) -> None:
-    """Take a fragment's entries out of hooks.json; everything else in the file stays."""
+    """Take a fragment's entries out of hooks.json, whatever interpreter each names; everything
+    else in the file stays."""
 
     if not hooks_path.exists():
         return
@@ -363,8 +381,7 @@ def remove_hooks(fragment_path: Path, hooks_path: Path) -> None:
         destination = current_hooks.get(event_name)
         if not isinstance(destination, list) or not isinstance(entries, list):
             continue
-        ours = {canonical_json(entry) for entry in entries}
-        kept = [entry for entry in destination if canonical_json(entry) not in ours]
+        kept = [entry for entry in destination if not any(same_hook(entry, template) for template in entries)]
         if len(kept) != len(destination):
             changed = True
             if kept:

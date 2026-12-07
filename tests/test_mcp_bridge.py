@@ -30,6 +30,7 @@ class FakePlatform(BaseHTTPRequestHandler):
     seen_tokens: list[str] = []
     organizations: list[str | None] = []
     bodies: list[dict] = []
+    memory_schemas: dict[str, dict] = {}
 
     def log_message(self, *args) -> None:
         return
@@ -69,31 +70,44 @@ class FakePlatform(BaseHTTPRequestHandler):
             self._json(200, {
                 "jsonrpc": "2.0", "id": payload["id"], "result": {"message": "Проект готов"},
             })
+        elif self.path == "/agent-memory/catalog" and payload["method"] == "tools/list":
+            tools = [{"name": name, "inputSchema": schema, "description": name}
+                     for name, schema in type(self).memory_schemas.items()]
+            frame = json.dumps({"jsonrpc": "2.0", "id": payload["id"], "result": {"tools": tools}})
+            self._json(200, f"event: message\ndata: {frame}\n\n".encode(), "text/event-stream")
+        elif self.path == "/agent-memory/catalog" and payload["method"] == "tools/call":
+            self._json(200, {"jsonrpc": "2.0", "id": payload["id"], "result": payload["params"]})
         else:
             self._json(200, {"jsonrpc": "2.0", "id": payload["id"], "result": {"echo": payload["method"]}})
 
 
-class BridgeTests(unittest.TestCase):
+class BridgeFixture:
+    memory_schemas: dict[str, dict] = {}
+
     def setUp(self) -> None:
         FakePlatform.sessions = 0
         FakePlatform.reject_first = False
         FakePlatform.seen_tokens = []
         FakePlatform.organizations = []
         FakePlatform.bodies = []
+        FakePlatform.memory_schemas = self.memory_schemas
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), FakePlatform)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.base = f"http://127.0.0.1:{self.server.server_address[1]}"
         self.temporary = tempfile.TemporaryDirectory()
         self.home = Path(self.temporary.name)
-        identity = AppAgentIdentity("claude", home=self.home, windows=False)
+        self.identity = self.create_identity("claude")
+
+    def create_identity(self, provider: str) -> AppAgentIdentity:
+        identity = AppAgentIdentity(provider, home=self.home, windows=False)
         key = identity.keys.load_or_create()
         identity.root.mkdir(parents=True, exist_ok=True)
         identity.identity_path.write_text(json.dumps({
-            "participantId": "app-claude-1", "displayName": "Claude Code · Mac", "connectionId": "acn_1",
+            "participantId": f"app-{provider}-1", "displayName": f"{provider} · Mac", "connectionId": "acn_1",
             "organizationId": "example-organization", "keyId": AgentKeyStore.key_id(key), "audience": "agent-platform",
-            "provider": "claude", "controlPlaneUrl": self.base,
+            "provider": provider, "controlPlaneUrl": self.base,
         }), encoding="utf-8")
-        self.identity = identity
+        return identity
 
     def tearDown(self) -> None:
         if self.server is not None:
@@ -110,15 +124,18 @@ class BridgeTests(unittest.TestCase):
         return {key: value for key, value in sandboxed_environment(self.home).items() if not key.startswith("PYTHON")}
 
     def run_bridge(self, *messages: dict, path: str = "/mcp", service: str = "collaboration",
-                   language: str = "en") -> list[dict]:
+                   language: str = "en", provider: str = "claude") -> list[dict]:
         """The answers of a bridge on a computer whose language is `language`."""
         from unittest.mock import patch
         output = io.StringIO()
-        bridge = Bridge(self.identity, self.base + path, output=output, service=service)
+        identity = self.identity if provider == "claude" else self.create_identity(provider)
+        bridge = Bridge(identity, self.base + path, output=output, service=service)
         with patch.dict(os.environ, {"ARTIFICIAL_MEMORY_LANG": language}):
             bridge.run(io.StringIO("".join(json.dumps(item) + "\n" for item in messages)))
         return sorted((json.loads(line) for line in output.getvalue().splitlines()), key=lambda item: str(item.get("id")))
 
+
+class BridgeTests(BridgeFixture, unittest.TestCase):
     def test_requests_are_answered_notifications_are_not_and_streams_are_unwrapped(self) -> None:
         answers = self.run_bridge(
             {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
@@ -230,6 +247,44 @@ class BridgeTests(unittest.TestCase):
         with patch.object(Bridge, "forward", side_effect=AgentIdentityError("app_agent_other_connection")):
             answers = self.run_bridge({"jsonrpc": "2.0", "id": 6, "method": "tools/list"}, service="agentMemory")
         self.assertIn("connected under a different account", answers[0]["error"]["message"])
+
+    def test_only_a_valid_session_request_id_reaches_the_bridge_error(self) -> None:
+        import urllib.error
+        from contextlib import redirect_stderr
+        from unittest.mock import patch
+
+        for incoming_id, expected in [("a1" * 16, True), ("caller-specific detail", False)]:
+            error = urllib.error.HTTPError(
+                self.base, 401, "Unauthorized", {"X-Agent-Session-Request-Id": incoming_id},
+                io.BytesIO(b'{"message":"caller-specific detail"}'),
+            )
+            reply, diagnostic = io.StringIO(), io.StringIO()
+            bridge = Bridge(self.identity, self.base + "/project-context", reply, service="projectContext")
+            with self.subTest(incoming_id=incoming_id), redirect_stderr(diagnostic), patch(
+                "agent_identity.open_credential_request", side_effect=error,
+            ):
+                bridge.handle(json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}))
+            self.assertIn("control_plane_http_401", reply.getvalue())
+            self.assertEqual("request_id=" + incoming_id in reply.getvalue(), expected)
+            self.assertEqual("request_id=" + incoming_id in diagnostic.getvalue(), expected)
+            self.assertNotIn("caller-specific detail", reply.getvalue() + diagnostic.getvalue())
+
+    def test_clock_window_refusal_asks_for_clock_sync_instead_of_reconnection(self) -> None:
+        import urllib.error
+        from unittest.mock import patch
+
+        for language, hint in [("en", "Check the date and time"), ("ru", "Проверьте дату и время")]:
+            error = urllib.error.HTTPError(
+                self.base, 401, "Unauthorized", {},
+                io.BytesIO(b'{"message":"agent assertion is expired or outside the allowed clock window"}'),
+            )
+            with self.subTest(language=language), patch("agent_identity.open_credential_request", side_effect=error):
+                result = self.run_bridge(
+                    {"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+                    service="projectContext", language=language,
+                )
+            self.assertIn(hint, result[0]["error"]["message"])
+            self.assertNotIn("Синхронизировать сейчас", result[0]["error"]["message"])
 
     def test_a_refusal_is_said_in_the_language_of_the_computer(self) -> None:
         # The desktop application names its button in Russian only: a Russian sentence names it,

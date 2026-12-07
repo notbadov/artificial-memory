@@ -1052,7 +1052,7 @@ class LauncherWritingTests(unittest.TestCase):
                 patch.object(sync.os, "getuid", return_value=501, create=True), patch.object(sync.os, "chmod"), \
                 patch.dict("os.environ", {"SystemRoot": "C:\\Windows"}), \
                 patch.object(sync.subprocess, "run", return_value=SimpleNamespace(returncode=0, stdout="")):
-            sync.install_scheduled_task(self.client / ENTRY, self.arguments(**changed), CLIENT_ID, name, ["codex"])
+            sync.install_scheduled_task(self.client / ENTRY, self.arguments(**changed), CLIENT_ID, name, ["codex"], home=self.home)
 
     def test_the_mac_launcher_of_a_runtime_names_its_installer(self) -> None:
         python = self.runtime / "python" / "bin" / "python3"

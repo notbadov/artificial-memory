@@ -67,6 +67,7 @@ class ControlPlaneSyncTests(unittest.TestCase):
                 "tools/install_app_agent_channels.py",
                 "adapters/client/scripts/agent_identity.py",
                 "adapters/client/scripts/mcp_bridge.py",
+                "adapters/agent-work/agent_work_dispatcher.py",
                 "tools/project_profiles.py",
             ]
             for relative in required:
@@ -117,6 +118,18 @@ class ControlPlaneSyncTests(unittest.TestCase):
         args.initial_install = False
         self.assertFalse(execution.should_install(args, None, True))
         self.assertTrue(execution.should_install(args, {"action": "sync"}, True))
+
+    def test_the_policy_chosen_on_the_card_decides_over_the_one_the_computer_was_started_with(self):
+        # 2026-10-20: «Вручную» on the computer's card did nothing: the computer kept installing
+        # every release, because only the policy it was connected with counted.
+        args = SimpleNamespace(update_policy="automatic", initial_install=False)
+        self.assertFalse(execution.should_install(args, None, True, {"updatePolicy": "manual"}))
+        self.assertTrue(execution.should_install(args, {"action": "sync"}, True, {"updatePolicy": "manual"}))
+        args.update_policy = "manual"
+        self.assertTrue(execution.should_install(args, None, True, {"updatePolicy": "automatic"}))
+        # A service that does not answer a policy leaves the computer's own in force.
+        self.assertTrue(execution.should_install(SimpleNamespace(update_policy="automatic"), None, True, {}))
+        self.assertFalse(execution.should_install(SimpleNamespace(update_policy="manual"), None, True, {"updatePolicy": "never"}))
 
     def test_windows_and_macos_require_a_verified_scheduler(self):
         for platform_name in ("windows", "macos"):
@@ -234,8 +247,9 @@ class ControlPlaneSyncTests(unittest.TestCase):
                     "mac-primary",
                     "Mac Марии",
                     ["codex"],
+                    home=root,
                 )
-                plist = sync.launch_agent_path("mac-primary")
+                plist = sync.launch_agent_path("mac-primary", home=root)
 
             credential = root / ".agent-platform/client/credential"
             launcher = root / ".agent-platform/client/sync-client.sh"
@@ -265,12 +279,12 @@ class ControlPlaneSyncTests(unittest.TestCase):
             ), patch.object(sync.os, "getuid", return_value=501, create=True), patch.object(
                 sync.os, "chmod"
             ), patch.object(sync.subprocess, "run", return_value=loaded) as run:
-                sync.install_scheduled_task(root / "sync_client.py", args, "mac-primary", "Mac Марии", ["codex"])
+                sync.install_scheduled_task(root / "sync_client.py", args, "mac-primary", "Mac Марии", ["codex"], home=root)
                 launcher = root / ".agent-platform/client/sync-client.sh"
                 launcher.write_text("#!/bin/sh\n# previous launcher revision\n", encoding="utf-8")
                 run.reset_mock()
 
-                sync.install_scheduled_task(root / "sync_client.py", args, "mac-primary", "Mac Марии", ["codex"])
+                sync.install_scheduled_task(root / "sync_client.py", args, "mac-primary", "Mac Марии", ["codex"], home=root)
 
             commands = [call.args[0] for call in run.call_args_list]
             self.assertFalse(any(command[:2] == ["launchctl", "bootout"] for command in commands))
@@ -286,14 +300,14 @@ class ControlPlaneSyncTests(unittest.TestCase):
             ), patch.object(sync.os, "getuid", return_value=501, create=True), patch.object(
                 sync.os, "chmod"
             ), patch.object(sync.subprocess, "run", return_value=SimpleNamespace(returncode=0, stdout="")):
-                sync.install_scheduled_task(root / "sync_client.py", args, "mac-primary", "Mac Марии", ["codex"])
+                sync.install_scheduled_task(root / "sync_client.py", args, "mac-primary", "Mac Марии", ["codex"], home=root)
             missing = lambda command, **_: SimpleNamespace(returncode=113 if command[:2] == ["launchctl", "print"] else 0, stdout="")
             with patch.dict(SCHEDULE, {"client_platform": Mock(return_value="macos")}), patch.object(
                 sync.Path, "home", return_value=root
             ), patch.object(sync.os, "getuid", return_value=501, create=True), patch.object(
                 sync.os, "chmod"
             ), patch.object(sync.subprocess, "run", side_effect=missing) as run:
-                sync.install_scheduled_task(root / "sync_client.py", args, "mac-primary", "Mac Марии", ["codex"])
+                sync.install_scheduled_task(root / "sync_client.py", args, "mac-primary", "Mac Марии", ["codex"], home=root)
 
             commands = [call.args[0] for call in run.call_args_list]
             self.assertTrue(any(command[:2] == ["launchctl", "bootstrap"] for command in commands))
@@ -314,6 +328,7 @@ class ControlPlaneSyncTests(unittest.TestCase):
                     "fixture",
                     "Fixture $(must-not-run)",
                     ["codex"],
+                    home=root,
                 )
             protect.assert_called_once_with(args.client_token)
             launcher = (

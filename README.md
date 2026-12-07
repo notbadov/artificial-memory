@@ -5,7 +5,8 @@
 <h1 align="center">Artificial Memory</h1>
 
 <p align="center">
-  Project memory, tasks and rules for Codex, Claude Code, Kimi and OpenCode.<br>
+  Project memory, tasks and rules for your AI agents: Claude Code, Codex, Cursor, Antigravity,<br>
+  Kimi and OpenCode. Perplexity, DeepSeek Harness, Grok and Hermes are coming soon.<br>
   You, your teammates and your AI agents work in one space,<br>
   and a new chat starts where the last one ended.
 </p>
@@ -43,17 +44,16 @@ People who work with AI coding apps and are tired of three things:
 ## Three steps to a first result
 
 1. **Create an account** at https://artificial-memory.com. Your personal space appears with it.
-2. **Connect a computer.** Either install the application for macOS and Windows from
-   https://app.artificial-memory.com/download, or run one command in a terminal (Node.js 18 or
-   newer, nothing else to install):
+2. **Connect your computer.** On macOS or Windows with Node.js 18 or newer, run:
 
    ```
    npx artificial-memory connect
    ```
 
-   The command shows a six-digit code and opens the browser; you confirm the code there.
-   What the command checks, writes to disk and sends to the service is described step by step
-   at https://app.artificial-memory.com/cli.
+   Choose your AI apps and enter the six digits from the terminal in the browser.
+   Run `npx artificial-memory check` to check each app’s access to the services.
+   [Terminal guide](https://app.artificial-memory.com/cli) · [Companion β desktop app](https://app.artificial-memory.com/download).
+   To connect just a chat, choose your app and MCP URL under [Connections](https://app.artificial-memory.com/agents?connect=mcp).
 3. **Work as before.** Your AI apps read the memory of the project themselves and propose
    what to write into it; you approve what stays.
 
@@ -63,7 +63,7 @@ People who work with AI coding apps and are tired of three things:
 flowchart LR
   subgraph computer["Your computer"]
     launcher["npx artificial-memory"] --> client["Synchronization client"]
-    client -- "skills, rules, connections" --> apps["Codex · Claude Code · Kimi · OpenCode"]
+    client -- "skills, rules, connections" --> apps["Claude Code · Codex · Cursor · Antigravity · Kimi · OpenCode"]
   end
   client <-- "signed releases, status" --> service[("Artificial Memory")]
   apps <-- "memory, tasks, project context (MCP over HTTPS)" --> service
@@ -81,6 +81,7 @@ flowchart LR
 | Command | What it does |
 |---|---|
 | `npx artificial-memory connect` | Connect this computer: a six-digit code, confirmed in the browser. |
+| `npx artificial-memory check` | Check access to tasks, memory and project context for the selected apps. |
 | `npx artificial-memory status` | What is connected, the last synchronization, the background schedule. |
 | `npx artificial-memory sync` | Synchronize now. |
 | `npx artificial-memory consents` | Review skills with programs and servers that wait for your approval. |
@@ -124,7 +125,7 @@ The code is older than the product's name, so a few internal names remain:
   `agent_platform_core` and the `AGENT_PLATFORM_*` variables.
 - **Control Plane** is the part of the service that hands out releases and receives the status
   of each computer.
-- **Desktop Companion** is the desktop application.
+- **Desktop Companion β** is the desktop application.
 - `home-server-2026-09` is the id of the release signing key, the one in
   [docs/VERIFYING.md](docs/VERIFYING.md).
 

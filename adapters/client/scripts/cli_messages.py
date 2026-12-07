@@ -68,8 +68,161 @@ MESSAGES = {
         "Name the AI apps to connect, for example: artificial-memory connect --app codex --app claude",
         "Укажите ИИ-приложения, например: artificial-memory connect --app codex --app claude"),
     "apps_unknown": (
-        "Unknown AI app: {value}. Choose from: codex, claude, kimi, opencode, cursor.",
-        "Неизвестное ИИ-приложение: {value}. Доступны: codex, claude, kimi, opencode, cursor."),
+        "Unknown AI app: {value}. Choose from: {apps}.",
+        "Неизвестное ИИ-приложение: {value}. Доступны: {apps}."),
+    # The scope Artificial Memory works in (activationScope), asked as the desktop application asks it.
+    "choose_scope": (
+        "On this computer, should Artificial Memory work in every project or only in the selected ones?\n"
+        "  1 — in every project (default): the agents see tasks and memory in any folder you open the AI apps in.\n"
+        "  2 — only in the selected projects. Choose which projects to share on this computer's card.\n"
+        "You can change this later on the computer's card on the site.",
+        "Где Artificial Memory будет работать на этом компьютере?\n"
+        "  1 — во всех проектах (по умолчанию): агенты видят задачи и память в любой папке, где вы открываете ИИ-приложения.\n"
+        "  2 — только данные проектов, которые вы отметите в карточке компьютера.\n"
+        "Изменить это можно позже в карточке компьютера на сайте."),
+    "choose_scope_hint": ("Enter 1 or 2, or press Enter for 1: ", "Введите 1 или 2 либо нажмите Enter, чтобы выбрать 1: "),
+    "chat_project_scope": ("Claude Desktop, Kiro Crew and ZCode show the connection in every chat. The agent can only access data from the selected projects.", "В Claude Desktop, Kiro Crew и ZCode подключение видно в любом чате. Агенту доступны только данные выбранных проектов."),
+    "scope_unknown": (
+        "Unknown answer: {value}. Enter 1 (every project) or 2 (selected projects), "
+        "or name it: artificial-memory connect --scope all | --scope selected",
+        "Непонятный ответ: {value}. Введите 1 (во всех проектах) или 2 (только в выбранных) "
+        "либо укажите это так: artificial-memory connect --scope all | --scope selected"),
+    "scope_all_projects": ("in every project", "во всех проектах"),
+    "scope_selected_projects": ("only in the selected projects", "только в выбранных проектах"),
+    "connected_scope": ("Artificial Memory works here {scope}.", "Artificial Memory работает здесь {scope}."),
+    "connected_scope_selected": (
+        "Tick the projects on this computer's card: {url}\nThen run `artificial-memory sync`.",
+        "Отметьте проекты в карточке компьютера: {url}\nЗатем выполните `artificial-memory sync`."),
+    "status_scope": ("Artificial Memory works {scope}.", "Artificial Memory работает {scope}."),
+    # The connection check after connecting (sync_connection_check.py), as the desktop application
+    # shows it; the reasons are the client's stable codes.
+    "checking": ("Checking that the AI apps reach tasks, memory and project context, the way their agents do…",
+                 "Проверяю, что ИИ-приложения видят задачи, память и контекст проектов — тем же путём, что их агенты…"),
+    "check_unsupported": (
+        "The connection check comes with an update of the synchronization client. It installs by itself; "
+        "then run `artificial-memory check`.",
+        "Проверка подключения придёт с обновлением программы синхронизации. Оно установится само; "
+        "после него выполните `artificial-memory check`."),
+    "check_no_answer": ("The connection check did not return a result. Run `artificial-memory check` to repeat it.",
+                        "Проверка подключения не вернула результат. Повторите: `artificial-memory check`."),
+    "check_no_apps": (
+        "Connection check: no AI app is connected yet. Run `artificial-memory sync`, then `artificial-memory check`.",
+        "Проверка подключения: ИИ-приложения ещё не подключены. Выполните `artificial-memory sync`, "
+        "затем `artificial-memory check`."),
+    "check_ok": ("Connection check: everything works, the agents see tasks, memory and project context.",
+                 "Проверка подключения: всё работает, агенты видят задачи, память и контекст проектов."),
+    "check_failed": ("Connection check: not everything works ({failing} of {total}).",
+                     "Проверка подключения: не всё работает ({failing} из {total})."),
+    "check_app_ok": ("  ✓ {app}: tasks, memory and project context answer", "  ✓ {app}: задачи, память и контекст отвечают"),
+    "check_app_failed": ("  ✗ {app}", "  ✗ {app}"),
+    "check_problem": ("      {service}{reason}", "      {service}{reason}"),
+    "check_folder": ("      «{project}»: {reason}", "      «{project}»: {reason}"),
+    "check_again": ("When it is fixed, check again: `artificial-memory check`.",
+                    "Когда исправите, проверьте ещё раз: `artificial-memory check`."),
+    "check_service_tasks": ("Tasks: ", "Задачи: "),
+    "check_service_memory": ("Memory: ", "Память: "),
+    "check_service_context": ("Project context: ", "Контекст проектов: "),
+    "check_app_claude_desktop": ("Claude (chat)", "Claude (чат)"),
+    "check_project": ("the project", "проект"),
+    "check_reason_entry_missing": (
+        "the connection is not written into the app's settings. Run `artificial-memory sync`.",
+        "подключение не записано в настройки приложения. Выполните `artificial-memory sync`."),
+    "check_reason_entry_not_bridge": (
+        "connected the old way. Run `artificial-memory sync`: the connection is updated.",
+        "подключено по старой схеме. Выполните `artificial-memory sync` — подключение обновится."),
+    "check_reason_config_missing": (
+        "the app's settings were not found: it seems it has never run on this computer. Open it, then run "
+        "`artificial-memory sync`.",
+        "настройки приложения не найдены: похоже, оно ещё ни разу не запускалось на этом компьютере. Откройте его "
+        "и выполните `artificial-memory sync`."),
+    "check_reason_config_unreadable": (
+        "the app's settings could not be read. Check that its settings file is not damaged and repeat.",
+        "не удалось прочитать настройки приложения. Проверьте, что файл настроек не повреждён, и повторите."),
+    "check_reason_timeout": ("the service did not answer in time. Check the network and repeat the check.",
+                             "сервис не ответил вовремя. Проверьте интернет и повторите проверку."),
+    "check_reason_bridge_not_started": (
+        "the connection program did not start. Run `artificial-memory sync`: it is installed again.",
+        "программа подключения не запустилась. Выполните `artificial-memory sync` — она установится заново."),
+    "check_reason_bridge_stopped": (
+        "the connection program stopped without an answer. Run `artificial-memory sync` and repeat the check.",
+        "программа подключения остановилась без ответа. Выполните `artificial-memory sync` и повторите проверку."),
+    "check_reason_mcp_endpoint_unreachable": (
+        "no connection to Artificial Memory. Check the network and repeat the check.",
+        "нет связи с Artificial Memory. Проверьте интернет и повторите проверку."),
+    "check_reason_control_plane_unreachable": (
+        "no connection to Artificial Memory. Check the network and repeat the check.",
+        "нет связи с Artificial Memory. Проверьте интернет и повторите проверку."),
+    "check_reason_app_agent_paused": (
+        "the owner of the space paused access for this app. It is resumed on the computer's card on the site.",
+        "владелец пространства приостановил доступ для этого приложения. Возобновить его можно в карточке "
+        "компьютера на сайте."),
+    "check_reason_app_agent_revoked": ("the owner of the space revoked access for this app.",
+                                       "владелец пространства отозвал доступ для этого приложения."),
+    "check_reason_app_agent_other_connection": (
+        "the app is connected under another account. Run `artificial-memory sync`.",
+        "приложение подключено под другой учётной записью. Выполните `artificial-memory sync`."),
+    "check_reason_app_agent_not_registered": (
+        "the app is not connected to the space yet. Run `artificial-memory sync`.",
+        "приложение ещё не подключено к пространству. Выполните `artificial-memory sync`."),
+    "check_reason_app_agent_key_changed": (
+        "the app's key on this computer changed. Run `artificial-memory sync`: it is registered again.",
+        "ключ приложения на этом компьютере изменился. Выполните `artificial-memory sync` — он зарегистрируется заново."),
+    "check_reason_selected_projects_only": (
+        "the chat has no project folders, and Artificial Memory works only in the selected projects here. To connect "
+        "the chat, choose «In every project» on the computer's card on the site.",
+        "у чата нет папок проектов, а Artificial Memory на этом компьютере работает только в выбранных проектах. "
+        "Чтобы подключить чат, выберите «Во всех проектах» в карточке компьютера на сайте."),
+    "check_reason_no_project_folder": (
+        "Artificial Memory does not work in any project folder yet. Tick the projects on the computer's card on "
+        "the site and run `artificial-memory sync`.",
+        "Artificial Memory пока не работает ни в одной папке проекта. Отметьте проекты в карточке компьютера "
+        "на сайте и выполните `artificial-memory sync`."),
+    "check_reason_work_sessions_not_sent": (
+        "the app's threads do not reach Artificial Memory: its hook fails. Run `artificial-memory sync`: the hooks "
+        "are installed again; if it repeats, write to support",
+        "треды приложения не доходят до Artificial Memory: его хук не срабатывает. Выполните `artificial-memory sync` — "
+        "хуки установятся заново; если повторится, напишите в поддержку"),
+    "check_reason_http": (
+        "the service answered with an error (code {status}). Repeat the check; if it fails again, write to support.",
+        "сервис ответил ошибкой (код {status}). Повторите проверку; если не пройдёт — напишите в поддержку."),
+    "check_reason_unknown": ("could not be checked{code}. Run `artificial-memory sync` and repeat the check.",
+                             "не удалось проверить{code}. Выполните `artificial-memory sync` и повторите проверку."),
+    "check_reason_code": (" (code {code})", " (код {code})"),
+    "check_folder_config_missing": (
+        "the project folder has no Artificial Memory connections. Run `artificial-memory sync`.",
+        "в папке проекта нет подключений Artificial Memory. Выполните `artificial-memory sync`."),
+    "check_folder_entry_missing": (
+        "the project folder has no Artificial Memory connections. Run `artificial-memory sync`.",
+        "в папке проекта нет подключений Artificial Memory. Выполните `artificial-memory sync`."),
+    "check_folder_config_unreadable": (
+        "the app's settings in the project folder could not be read. Check that the file is not damaged.",
+        "не удалось прочитать настройки приложения в папке проекта. Проверьте, что файл не повреждён."),
+    "check_folder_untrusted": (
+        "Codex reads a project's connections only once you trust the project: open the folder in Codex and confirm the trust.",
+        "Codex читает подключения проекта, только когда вы доверяете проекту: откройте папку в Codex и подтвердите доверие."),
+    "check_folder_unknown": ("could not be checked{code}. Run `artificial-memory sync`.",
+                             "не удалось проверить{code}. Выполните `artificial-memory sync`."),
+    # A short first scenario with a result to see, as the desktop application gives it.
+    "first_step": (
+        "First step:\n"
+        "  1. Open {app} in the folder of your project, the one with the git repository.\n"
+        "  2. Write: «Create a task in Artificial Memory: check that the agent sees tasks».\n"
+        "  3. Open the tasks on the site, the new task is already there: {url}\n"
+        "  4. Ask the agent to remember a decision. It appears on the site under «Memory» → «Proposals», and once "
+        "you approve it the agent finds it in its next sessions.",
+        "Первый шаг:\n"
+        "  1. Откройте {app} в папке своего проекта — той, где лежит git-репозиторий.\n"
+        "  2. Напишите: «Создай в Artificial Memory задачу: проверить, что агент видит задачи».\n"
+        "  3. Откройте задачи на сайте — новая задача уже там: {url}\n"
+        "  4. Попросите агента запомнить решение. Оно появится на сайте в разделе «Память» → «Предложения», "
+        "а после вашего одобрения агент найдёт его в следующих сеансах."),
+    "first_step_selected": (
+        "First step: tick the projects on this computer's card ({url}), run `artificial-memory sync`, then "
+        "`artificial-memory check`.",
+        "Первый шаг: отметьте проекты в карточке компьютера ({url}), выполните `artificial-memory sync`, затем "
+        "`artificial-memory check`."),
+    "check_busy": ("A synchronization is running. Check the connection when it has finished.",
+                   "Идёт синхронизация. Проверьте подключение, когда она закончится."),
     "name_invalid": (
         "The computer name must be one line of up to 200 characters.",
         "Название компьютера — одна строка не длиннее 200 символов."),
@@ -177,6 +330,12 @@ MESSAGES = {
     "release_without_cursor_later": (
         "The release approved for your space does not support Cursor yet. Nothing was changed.",
         "Выпуск, одобренный для вашего пространства, пока не поддерживает Cursor. Ничего не изменено."),
+    "release_without_antigravity_later": (
+        "The release approved for your space does not support Antigravity yet. Nothing was changed.",
+        "Выпуск, одобренный для вашего пространства, пока не поддерживает Antigravity. Ничего не изменено."),
+    "release_without_zcode_later": (
+        "The release approved for your space does not support ZCode yet. Nothing was changed.",
+        "Выпуск, одобренный для вашего пространства, пока не поддерживает ZCode. Ничего не изменено."),
     "syncing": ("Synchronizing…", "Синхронизирую…"),
     "sync_done": ("Synchronized. Restart the AI apps that were open so they pick up the changes.",
                   "Синхронизировано. Перезапустите открытые ИИ-приложения, чтобы они увидели изменения."),

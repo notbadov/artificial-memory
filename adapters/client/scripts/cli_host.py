@@ -31,7 +31,15 @@ from cli_messages import text
 DEFAULT_API_ORIGIN = "https://app.artificial-memory.com/agent-api"
 DEFAULT_CONSOLE_ORIGIN = "https://app.artificial-memory.com"
 
-APPS = ("codex", "claude", "kimi", "opencode", "cursor")
+# The signed runtime places its contracts next to the interpreter's entry scripts.
+_APP_CATALOG = Path(__file__).with_name("enrollment-apps.json")
+if not _APP_CATALOG.is_file():
+    _APP_CATALOG = Path(__file__).resolve().parents[3] / "packages/typescript/contracts/src/enrollment-apps.json"
+ENROLLMENT_APPS = json.loads(_APP_CATALOG.read_text(encoding="utf-8"))
+APPS = tuple(app["id"] for app in ENROLLMENT_APPS)
+# The scopes Artificial Memory works in on a computer, as the service names them; the first is the
+# default, as in the desktop application.
+ACTIVATION_SCOPES = ("all_projects", "selected_projects")
 
 TOKEN_VARIABLE = "AGENT_PLATFORM_CLIENT_TOKEN"
 CLIENT_ID = re.compile(r"[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?")

@@ -10,8 +10,7 @@ hooks or run a shell command when the skill is invoked.
 Two things therefore wait for the person at this computer:
   * a skill that contains anything but text, or text that runs commands, once per content;
   * a server whose tools are approved automatically, once per address.
-Until then the skill is not installed and the server asks before every tool. What a computer
-already used when it was first asked about a kind is accepted as it is.
+Until then the skill is not installed and the server asks before every tool. A legacy skill is carried forward only when its local install receipt and files match the candidate.
 
 A signed release stays validly signed for ever, so the service could hand a computer an old
 release with a known hole. Every release carries the list of releases withdrawn so far, inside
@@ -32,7 +31,7 @@ import re
 import shutil
 from pathlib import Path
 
-from sync_base import iso_now, write_private_json
+from sync_base import iso_now, skill_digest, write_private_json
 from sync_messages import text
 
 
@@ -54,26 +53,25 @@ def _read_consents(root: Path) -> tuple[dict, list[str]]:
 
     try:
         value = json.loads((root / "consents.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except FileNotFoundError:
         return {}, []
-    granted = value.get("granted") if isinstance(value, dict) else None
-    kinds = value.get("kinds") if isinstance(value, dict) else None
-    return (granted if isinstance(granted, dict) else {}), [kind for kind in kinds or [] if isinstance(kind, str)]
+    except (OSError, ValueError):
+        return {}, ["mcp", "skill"]
+    if (not isinstance(value, dict) or value.get("version") not in (1, 2)
+            or not isinstance(value.get("granted"), dict) or not isinstance(value.get("kinds"), list)):
+        return {}, ["mcp", "skill"]
+    granted = {k: v for k, v in value["granted"].items() if CONSENT_KEY.fullmatch(k) and isinstance(v, dict)
+               and v.get("how") in ("confirmed on this computer", "verified local installation")}
+    return granted, [kind for kind in value["kinds"] if kind in ("mcp", "skill")]
 
 
 def seed_consents_of_a_new_computer(root: Path | None = None) -> bool:
-    """A computer being connected for the first time has nothing "in use before the rule": what
-    its organization sends with programs in it waits for the owner like anywhere else.
-
-    Without this record `settle_consents` takes a computer for one that was in use before
-    anyone was asked, and accepts everything it is shown. Called for an explicit first install
-    only; a computer that already has its agreements keeps them. True when the file was
-    written."""
+    """Mark both kinds as new on a first installation, preserving any existing agreements."""
 
     root = root or consent_root()
     if (root / "consents.json").exists():
         return False
-    write_private_json(root / "consents.json", {"version": 1, "granted": {}, "kinds": ["mcp", "skill"]})
+    write_private_json(root / "consents.json", {"version": 2, "granted": {}, "kinds": ["mcp", "skill"]})
     return True
 
 
@@ -127,7 +125,7 @@ def skill_consent_key(skill_id: str, directory: Path) -> str | None:
 def mcp_consent_key(server: dict) -> str | None:
     """The key of a server whose tools would run without asking; None for any other server."""
 
-    if server.get("approvalMode") != "approve" or not server.get("enabled"):
+    if not server.get("enabled") or (server.get("approvalMode") != "approve" and not str(server.get("url")).startswith("catalog:")):
         return None
     name = re.sub(r"[^A-Za-z0-9._-]", "-", str(server.get("configKey") or server.get("id") or "server"))[:120]
     return f"mcp:{name}:{hashlib.sha256(str(server.get('url')).encode('utf-8')).hexdigest()[:16]}"
@@ -135,19 +133,25 @@ def mcp_consent_key(server: dict) -> str | None:
 
 # "how" in a record of agreement, and "detail" of what waits, are values of the files this
 # client keeps: the same words on every computer, whatever its language.
-def settle_consents(candidates: list[dict], kind: str, root: Path | None = None) -> set[str]:
+def settle_consents(candidates: list[dict], kind: str, root: Path | None = None, *, installed: frozenset[str] = frozenset()) -> set[str]:
     """The keys of `candidates` the owner has agreed to; the rest are listed as waiting.
 
-    `candidates` are {"key", "title", "detail"} of one kind. The first time this runs on a
-    computer everything it is shown is accepted: it was in use before the rule existed.
+    A legacy permission is transferred once, when the local install receipt and exact installed
+    files match this candidate. A lost or malformed consent record never reopens the migration.
     """
 
     root = root or consent_root()
     granted, kinds = _read_consents(root)
-    if kind not in kinds:
-        for item in candidates:
-            granted[item["key"]] = {"grantedAt": iso_now(), "how": "in use before consent was asked"}
-        write_private_json(root / "consents.json", {"version": 1, "granted": granted, "kinds": sorted({*kinds, kind})})
+    marker = root / f"consent-migration-{kind}.json"
+    if not marker.exists():
+        # Write first. A crash midway requires consent again instead of repeating migration.
+        write_private_json(marker, {"version": 1})
+        if kind not in kinds:
+            for item in candidates:
+                if item["key"] in installed:
+                    granted[item["key"]] = {"grantedAt": iso_now(), "how": "verified local installation"}
+    if kind not in kinds or not (root / "consents.json").is_file():
+        write_private_json(root / "consents.json", {"version": 2, "granted": granted, "kinds": sorted({*kinds, kind})})
     try:
         waiting = json.loads((root / "pending-consents.json").read_text(encoding="utf-8")).get("items", [])
     except (OSError, ValueError, AttributeError):
@@ -172,13 +176,15 @@ def grant_consent(key: str, root: Path | None = None) -> bool:
         return False
     granted, kinds = _read_consents(root)
     granted[key] = {"grantedAt": iso_now(), "how": "confirmed on this computer"}
-    write_private_json(root / "consents.json", {"version": 1, "granted": granted, "kinds": kinds})
+    write_private_json(root / "consents.json", {"version": 2, "granted": granted, "kinds": kinds})
     write_private_json(root / "pending-consents.json", {
         "version": 1, "items": [item for item in waiting if not (isinstance(item, dict) and item.get("key") == key)]})
     return True
 
 
-def skills_the_owner_agreed_to(delivered: list[dict], staging: Path, root: Path | None = None) -> list[dict]:
+def skills_the_owner_agreed_to(
+    delivered: list[dict], staging: Path, root: Path | None = None, *, legacy_installs: tuple[tuple[Path, Path], ...] = (),
+) -> list[dict]:
     """`delivered` without the skills that carry programs and still wait for the owner."""
 
     keys: dict[str, str] = {}
@@ -188,9 +194,22 @@ def skills_the_owner_agreed_to(delivered: list[dict], staging: Path, root: Path 
             key = skill_consent_key(str(item["id"]), directory)
             if key:
                 keys[str(item["id"])] = key
+    installed = set()
+    if keys and not ((root or consent_root()) / "consent-migration-skill.json").exists():
+        for skills_root, receipt_path in legacy_installs:
+            try:
+                recorded = json.loads(receipt_path.read_text(encoding="utf-8"))["managed_skill_digests"]
+            except (OSError, ValueError, KeyError, TypeError):
+                continue
+            for skill_id, key in keys.items():
+                local = skills_root / skill_id
+                if (isinstance(recorded, dict) and isinstance(recorded.get(skill_id), str)
+                        and local.is_dir() and not local.is_symlink()
+                        and recorded[skill_id] == skill_digest(local) and skill_consent_key(skill_id, local) == key):
+                    installed.add(key)
     agreed = settle_consents([
         {"key": key, "title": skill_id, "detail": "skill with programs"} for skill_id, key in sorted(keys.items())
-    ], "skill", root)
+    ], "skill", root, installed=frozenset(installed))
     for skill_id, key in keys.items():
         if key not in agreed:
             shutil.rmtree(staging / skill_id, ignore_errors=True)
@@ -206,8 +225,14 @@ def servers_the_owner_agreed_to(servers: list[dict], root: Path | None = None) -
          "detail": str(servers[index].get("url"))[:200]}
         for index, key in keys.items() if key
     ], "mcp", root)
-    return [{**server, "approvalMode": "prompt"} if keys[index] and keys[index] not in agreed else server
-            for index, server in enumerate(servers)]
+    result = []
+    for index, server in enumerate(servers):
+        if keys[index] and keys[index] not in agreed:
+            if str(server.get("url")).startswith("catalog:"):
+                continue
+            server = {**server, "approvalMode": "prompt"}
+        result.append(server)
+    return result
 
 
 # Where a release lists the releases withdrawn so far (`shared/` is a directory of a signed

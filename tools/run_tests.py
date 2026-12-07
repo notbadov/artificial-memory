@@ -1,4 +1,14 @@
-"""Run the requested real test runner with isolated computer-client state."""
+"""Run the requested real test runner with isolated computer-client state, in a disposable home.
+
+Every run gets a home of its own (HOME, USERPROFILE, APPDATA, LOCALAPPDATA: `sandboxed_home`),
+which is removed when the runner ends. Client code looks the home up wherever a caller gives it
+no directory (`Path.home()`, `os.path.expanduser`), and a test that forgets one would otherwise
+write into the home of the person who runs the suite: on 2026-10-19 a run of the gate left the
+values of a test in ~/.agent-platform/client/schedule-owner.json of a real Mac, where the
+command-line client reads who owns the connection.
+
+`--real-home` runs in the person's own home instead, and says so; nothing in the gate passes it.
+"""
 
 import argparse
 import contextlib
@@ -14,16 +24,21 @@ from tools.test_isolation import isolated_client_state, sandboxed_home  # noqa: 
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    home = parser.add_mutually_exclusive_group()
+    home.add_argument(
+        "--real-home", action="store_true",
+        help="run in the home of the person who runs the tests, not in a disposable one")
+    home.add_argument(
         "--sandbox-home", action="store_true",
-        help="run the whole runner with a disposable home (HOME, USERPROFILE, APPDATA, LOCALAPPDATA). "
-             "Off by default: the suites that need it sandbox themselves, and others were never run this way.")
+        help="a disposable home; the default, accepted for the commands written down before it was")
     parser.add_argument("runner", choices=("unittest", "pytest"))
     parser.add_argument("arguments", nargs=argparse.REMAINDER)
     arguments = parser.parse_args(argv)
     with contextlib.ExitStack() as stack:
-        if arguments.sandbox_home:
+        if arguments.real_home:
+            print(f"run_tests.py: --real-home: the tests run in {Path.home()} and can change it", file=sys.stderr)
+        else:
             stack.enter_context(sandboxed_home())
         stack.enter_context(isolated_client_state())
         return subprocess.call([sys.executable, "-m", arguments.runner, *arguments.arguments], cwd=ROOT,

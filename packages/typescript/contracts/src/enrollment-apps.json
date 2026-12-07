@@ -1,0 +1,13 @@
+[
+  {"id": "codex", "label": "Codex", "capability": null},
+  {"id": "claude", "label": "Claude Code", "capability": null},
+  {"id": "kimi", "label": "Kimi Code", "capability": "appProviders"},
+  {"id": "opencode", "label": "OpenCode", "capability": "appProviders"},
+  {"id": "cursor", "label": "Cursor", "capability": "cursorApp"},
+  {"id": "antigravity", "label": "Antigravity", "capability": "antigravityApp"},
+  {"id": "zcode", "label": "ZCode", "capability": "zcodeApp"},
+  {"id": "claude-desktop", "label": "Claude Desktop", "capability": "appAgentEnrollment"},
+  {"id": "deepseek", "label": "DeepSeek Harness", "capability": "appAgentEnrollment"},
+  {"id": "kiro", "label": "Kiro", "capability": "appAgentEnrollment", "platforms": ["macos", "windows"]},
+  {"id": "kiro-crew", "label": "Kiro Crew", "capability": "appAgentEnrollment", "platforms": ["macos", "windows"]}
+]

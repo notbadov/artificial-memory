@@ -16,15 +16,22 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import subprocess
 import sys
 import time
 from pathlib import Path
 
-from sync_base import installer_accepts, read_receipt, skills_digest, state_digest
+from sync_base import app_homes, installer_accepts, read_receipt, skills_digest, state_digest
 from sync_projects import (install_context_passports, project_profile_report, project_receipt_changed,
                            read_project_receipt)
 from sync_skills import skill_delivery
+
+def hook_python() -> str:
+    """The interpreter the apps' hooks are to name: this client's own, which has the packages of
+    the agent's identity (agent_platform_core.hook_interpreter, of the release)."""
+    return os.path.normpath(sys.executable)
+
 
 def needs_update(receipt: dict, desired: dict) -> bool:
     release = desired.get("release") if isinstance(desired.get("release"), dict) else {}
@@ -35,6 +42,12 @@ def needs_update(receipt: dict, desired: dict) -> bool:
         # Receipts from installers that predate skill delivery lack the key; comparing it would
         # reinstall on every run after a rollback to such a release.
         or ("skill_delivery" in receipt and receipt["skill_delivery"] != skill_delivery(desired))
+        # 26.10.2026: the hooks of Claude Code and Codex ran `python3` from PATH, without the
+        # client's packages, and no thread of theirs reached Agent Platform. A receipt names the
+        # interpreter its hooks start; another one than this client's (a new runtime of the
+        # client, or an install by hand) installs them again. Receipts of installers that
+        # predate it lack the key: a rollback to such a release is not installed on every run.
+        or ("hook_python" in receipt and receipt["hook_python"] != hook_python())
     )
 
 
@@ -63,25 +76,29 @@ def install_release_into_app(
     are still installed."""
     provider_started_at = time.monotonic()
     reconciliation_path = temporary / f"{provider}-reconciliation.json"
-    root = args.codex_root if provider == "codex" else args.claude_root
+    # The app's own home, or the private one of the selected projects (sync_activation.py).
+    homes = app_homes(args)
+    root = homes.codex_root if provider == "codex" else homes.claude_root
     before = read_receipt(root)
     if provider == "codex":
         installer = platform_root / "adapters" / "codex" / "scripts" / "install_codex_release.py"
         command = [
             sys.executable, str(installer), "--bundle", str(archive),
-            "--codex-root", str(args.codex_root),
+            "--codex-root", str(homes.codex_root),
             "--external-skill-state-manifest", str(state_path),
             "--external-skill-reconciliation-receipt", str(reconciliation_path),
         ]
         if installer_accepts(installer, "--skill-delivery-manifest"):
             command += ["--skill-delivery-manifest", str(delivery_path)]
+        if installer_accepts(installer, "--python"):
+            command += ["--python", hook_python()]
     else:
         bootstrap = platform_root / "adapters" / "claude" / "scripts" / "bootstrap_claude.py"
         command = [
             sys.executable, str(bootstrap), "--bundle", str(archive),
-            "--claude-root", str(args.claude_root),
-            "--claude-config", str(args.claude_config),
-            "--codex-config", str(args.codex_root / "config.toml"),
+            "--claude-root", str(homes.claude_root),
+            "--claude-config", str(homes.claude_config),
+            "--codex-config", str(homes.codex_root / "config.toml"),
             "--bin-dir", str(args.bin_dir),
             "--external-skill-state-manifest", str(state_path),
             "--external-skill-reconciliation-receipt", str(reconciliation_path),
@@ -89,6 +106,8 @@ def install_release_into_app(
         ]
         if installer_accepts(bootstrap, "--skill-delivery-manifest"):
             command += ["--skill-delivery-manifest", str(delivery_path)]
+        if installer_accepts(bootstrap, "--python"):
+            command += ["--python", hook_python()]
     try:
         subprocess.run(command, check=True)
         receipt = read_receipt(root)

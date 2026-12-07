@@ -36,6 +36,20 @@ class Response(io.BytesIO):
 
 
 class ReleaseTransportTests(unittest.TestCase):
+    def test_credential_transport_refuses_redirection_before_any_second_request(self):
+        request = MODULE.urllib.request.Request("https://one.invalid/service", headers={"Authorization": "Bearer sample"})
+        seen = []
+        class RefusingOpener:
+            def __init__(self, handler):
+                self.handler = handler()
+            def open(self, incoming, *, timeout):
+                seen.append(incoming.full_url)
+                return self.handler.redirect_request(incoming, None, 307, "", {}, "https://two.invalid/next")
+        with mock.patch.object(MODULE.urllib.request, "build_opener", side_effect=RefusingOpener):
+            with self.assertRaises(MODULE.urllib.error.URLError):
+                MODULE.open_credential_request(request, timeout=1)
+        self.assertEqual(seen, ["https://one.invalid/service"])
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
@@ -170,9 +184,12 @@ class ReleaseTransportTests(unittest.TestCase):
     def test_v1_stage_does_not_touch_scheduled_tasks_credentials_or_providers(self):
         argv = ["sync_client.py", "--stage-only", "--client-id", "test",
                 "--control-plane-url", "https://control.test", "--release-trust-file", str(self.trust), "--client-token", "fixture"]
-        with mock.patch("sys.argv", argv), mock.patch.object(SYNC, "desired_state", return_value={}), mock.patch.object(SYNC, "release_transport") as transport, \
+        # In a home of the test's: the entry point takes the run lock of the home it runs in.
+        with mock.patch.object(SYNC.Path, "home", return_value=self.root), \
+                mock.patch("sys.argv", argv), mock.patch.object(SYNC, "desired_state", return_value={}), mock.patch.object(SYNC, "release_transport") as transport, \
                 mock.patch.object(SYNC, "run_installers") as installers, mock.patch.object(SYNC, "ensure_scheduled_task") as task, \
                 mock.patch.object(SYNC, "configure_agent_memory") as memory, mock.patch.object(SYNC, "report_state") as report:
             transport.return_value.stage_release.return_value = {"status": "staged", "installed": False}
             self.assertEqual(SYNC.main(), 0)
             for untouched in (installers, task, memory, report): untouched.assert_not_called()
+        self.assertTrue((self.root / ".agent-platform/client/sync.lock").is_file())

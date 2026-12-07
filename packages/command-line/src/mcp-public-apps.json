@@ -1,0 +1,182 @@
+[
+  {
+    "key": "claude-code",
+    "name": "Claude Code",
+    "icon": "claude-code",
+    "managed": "claude",
+    "ru": "Добавьте сервер первой командой. Выполните команду входа в терминале и подтвердите доступ в браузере. В Claude Code также можно войти через /mcp.",
+    "en": "Add the server with the first command. Run the sign-in command in your terminal and approve access in your browser. You can also sign in through /mcp in Claude Code."
+  },
+  {
+    "key": "codex",
+    "name": "Codex",
+    "icon": "codex",
+    "managed": "codex",
+    "ru": "Выполните команду добавления сервера. Если вход не открылся, выполните команду login.",
+    "en": "Run the add command. If sign-in did not open, run the login command."
+  },
+  {
+    "key": "cursor",
+    "name": "Cursor",
+    "icon": "cursor",
+    "managed": "cursor",
+    "ru": "В настройках Cursor откройте Tools & MCP и добавьте запись в mcpServers. Нажмите Connect.",
+    "en": "In Cursor settings open Tools & MCP, add the entry to mcpServers and select Connect."
+  },
+  {
+    "key": "antigravity",
+    "name": "Antigravity",
+    "icon": "antigravity",
+    "managed": "antigravity",
+    "ru": "В разделе MCP Servers откройте конфигурацию и добавьте запись в mcpServers. Обновите список и подтвердите вход.",
+    "en": "Under MCP Servers open the configuration and add the entry to mcpServers. Refresh the list and authorize."
+  },
+  {
+    "key": "kimi",
+    "name": "Kimi Code",
+    "icon": "kimi",
+    "managed": "kimi",
+    "ru": "Добавьте запись в mcpServers своего файла ~/.kimi-code/mcp.json. Откройте новый чат и выполните указанную команду входа.",
+    "en": "Add the entry to mcpServers in ~/.kimi-code/mcp.json. Start a new chat and run the sign-in command below."
+  },
+  {
+    "key": "kimi-desktop",
+    "name": "Kimi Desktop",
+    "icon": "kimi",
+    "managed": "kimi",
+    "ru": "Сохраните манифест как kimi.plugin.json в отдельной папке. В Kimi выполните /plugins install с путём к папке и подтвердите доступ в браузере.",
+    "en": "Save the manifest as kimi.plugin.json in its own folder. In Kimi run /plugins install with the folder path, then authorize in the browser."
+  },
+  {
+    "key": "opencode",
+    "name": "OpenCode",
+    "icon": "opencode",
+    "managed": "opencode",
+    "ru": "Выполните команды в каталоге проекта. OpenCode откроет вход в браузере.",
+    "en": "Run these commands in the project directory. OpenCode opens browser sign-in."
+  },
+  {
+    "key": "zcode",
+    "name": "ZCode",
+    "icon": "zcode",
+    "managed": "zcode",
+    "ru": "Откройте Settings → MCP Servers → New → JSON. Вставьте конфигурацию, сохраните и нажмите Open authorization.",
+    "en": "Open Settings → MCP Servers → New → JSON. Paste the configuration, save it and select Open authorization."
+  },
+  {
+    "key": "claude-desktop",
+    "name": "Claude Desktop",
+    "icon": "claude",
+    "managed": "claude-desktop",
+    "ru": "В личном аккаунте Claude откройте Customize → Connectors → + Add → Add custom connector. Вставьте адрес, нажмите Continue, выберите OAuth и Automatic registration (DCR), затем Add. Нажмите Connect и подтвердите доступ в Artificial Memory. В чате включите коннектор через + → Connectors.",
+    "en": "In a personal Claude account, open Customize → Connectors → + Add → Add custom connector. Paste the URL and select Continue, OAuth, Automatic registration (DCR), then Add. Select Connect and approve access in Artificial Memory. In a chat, enable it under + → Connectors."
+  },
+  {
+    "key": "kiro",
+    "name": "Kiro",
+    "icon": "kiro",
+    "managed": "kiro",
+    "ru": "В CLI сначала войдите через kiro-cli login, затем добавьте сервер командой ниже. В IDE добавьте конфигурацию в MCP Servers и выберите авторизацию.",
+    "en": "In the CLI, sign in with kiro-cli login, then run the add command below. In the IDE add the configuration under MCP Servers and authorize."
+  },
+  {
+    "key": "kiro-cloud",
+    "name": "Kiro Web / Mobile",
+    "icon": "kiro",
+    "managed": null,
+    "power": true,
+    "ru": "В Kiro Web и Mobile для входа нужен Power. Сохраните plugin.json и mcp.json в одну папку Power. Установите Power в поддерживаемом вашем пространством источнике и нажмите Authorize.",
+    "en": "Kiro Web and Mobile require a Power for sign-in. Save plugin.json and mcp.json in one Power directory. Install the Power from a source supported by your workspace and select Authorize."
+  },
+  {
+    "key": "kiro-crew",
+    "name": "Kiro Crew",
+    "icon": "kiro-crew",
+    "managed": "kiro-crew",
+    "ru": "В Customize → MCP Servers добавьте локальную команду из конфигурации. Для неё нужен Node.js. Шлюз mcp-remote откроет вход в браузере на компьютере, где работает Crew.",
+    "en": "Under Customize → MCP Servers add the local command from the configuration. It requires Node.js. The mcp-remote bridge opens browser sign-in on the machine running Crew."
+  },
+  {
+    "key": "deepseek",
+    "name": "DeepSeek Harness",
+    "icon": "deepseek",
+    "managed": "deepseek",
+    "ru": "Сохраните YAML в файл artificial-memory.yml. Запустите dsh web --patch artificial-memory.yml и подтвердите авторизацию сервера в интерфейсе Harness. Для headless используйте тот же файл в том же профиле после входа.",
+    "en": "Save the YAML as artificial-memory.yml. Run dsh web --patch artificial-memory.yml and authorize the server in Harness. After sign-in, use the same patch and profile for headless."
+  },
+  {
+    "key": "claude-web",
+    "name": "Claude (web)",
+    "icon": "claude",
+    "managed": null,
+    "ru": "В личном аккаунте Claude откройте Customize → Connectors → + Add → Add custom connector. Вставьте адрес, нажмите Continue, выберите OAuth и Automatic registration (DCR), затем Add. Нажмите Connect и подтвердите доступ в Artificial Memory. В чате включите коннектор через + → Connectors.",
+    "en": "In a personal Claude account, open Customize → Connectors → + Add → Add custom connector. Paste the URL and select Continue, OAuth, Automatic registration (DCR), then Add. Select Connect and approve access in Artificial Memory. In a chat, enable it under + → Connectors.",
+    "settings": "https://claude.ai/customize/connectors"
+  },
+  {
+    "key": "chatgpt",
+    "name": "ChatGPT",
+    "icon": "openai",
+    "managed": null,
+    "ru": "В настройках плагинов ChatGPT откройте Artificial Memory, если оно доступно в вашем пространстве. Чтобы подключить другое пространство, выберите «Подключить еще одну учетную запись». Для собственного MCP-приложения укажите этот адрес и выберите OAuth.",
+    "en": "In ChatGPT plugin settings open Artificial Memory if it is available in your workspace. To connect a different space, select Add another account. For a custom MCP app, enter this URL and choose OAuth.",
+    "settings": "https://chatgpt.com/#settings/Connectors"
+  },
+  {
+    "key": "perplexity",
+    "name": "Perplexity",
+    "icon": "perplexity",
+    "managed": null,
+    "ru": "Если Artificial Memory уже установлен, откройте Plugins → Installed → artificial-memory. Чтобы подключить другое пространство, выберите Account selector → Connect another account, подтвердите доступ и выберите новую запись. Для первого подключения на Pro, Max или Enterprise откройте Plugins → Add custom → Add MCP connector, укажите адрес и выберите OAuth. В чате добавьте artificial-memory через «+» → Use a plugin.",
+    "en": "If Artificial Memory is already installed, open Plugins → Installed → artificial-memory. To connect another workspace, use Account selector → Connect another account, authorize access, then select the new account. For a first connection on Pro, Max or Enterprise, open Plugins → Add custom → Add MCP connector, enter the URL and choose OAuth. In a chat, select + → Use a plugin → artificial-memory.",
+    "settings": "https://www.perplexity.ai/computer/plugins"
+  },
+  {
+    "key": "grok",
+    "name": "Grok",
+    "icon": "grok",
+    "managed": null,
+    "ru": "Откройте Connect Apps → Add a custom connector, введите название и адрес, затем нажмите Add MCP. В окне Artificial Memory выберите пространство и права. В чате добавьте коннектор через меню «+».",
+    "en": "Open Connect Apps → Add a custom connector, enter the name and URL, then select Add MCP. In Artificial Memory choose the space and permissions. Enable the connector from the + menu in your chat.",
+    "settings": "https://grok.com/connectors"
+  },
+  {
+    "key": "grok-build",
+    "desktopCommand": [
+      "grok",
+      "mcp",
+      "add",
+      "--scope",
+      "user",
+      "--transport",
+      "http",
+      "{name}",
+      "{url}"
+    ],
+    "name": "Grok Build",
+    "icon": "grok",
+    "managed": null,
+    "ru": "Выполните команду и откройте /mcps в Grok Build для входа.",
+    "en": "Run the command and open /mcps in Grok Build to sign in."
+  },
+  {
+    "key": "hermes",
+    "desktopCommand": [
+      "hermes",
+      "mcp",
+      "add",
+      "{name}",
+      "--url",
+      "{url}",
+      "--auth",
+      "oauth",
+      "--connect-timeout",
+      "180"
+    ],
+    "name": "Hermes Agent",
+    "icon": "hermes",
+    "managed": null,
+    "ru": "Запустите команду для своего профиля Hermes и завершите вход в браузере.",
+    "en": "Run the command for your Hermes profile and finish signing in in the browser."
+  }
+]

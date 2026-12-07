@@ -30,6 +30,12 @@ import tempfile
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 
+# The interpreter of the platform's hooks, one definition for every adapter.
+CORE_PACKAGE_ROOT = Path(__file__).resolve().parents[2] / "packages/python/agent-platform-core"
+if str(CORE_PACKAGE_ROOT) not in sys.path:
+    sys.path.insert(0, str(CORE_PACKAGE_ROOT))
+from agent_platform_core.hook_interpreter import interpreter  # noqa: E402
+
 # The moments of a conversation the work-session hook reports (adapters/common/work_session_hook.py).
 HOOK_EVENTS = ("sessionStart", "beforeSubmitPrompt", "stop", "sessionEnd")
 HOOK_SCRIPT = "work_session_hook.py"
@@ -226,9 +232,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if not cursor_root.is_dir():
         raise SystemExit(f"Cursor is not on this computer: {cursor_root}")
-    python = str(Path(args.python).expanduser())
-    if not Path(python).is_absolute():
-        raise SystemExit("--python must be an absolute path: Cursor runs a hook without a promised PATH")
+    python = interpreter(args.python)
     platform_root = args.platform_root.expanduser().resolve()
     install_scripts(platform_root, cursor_root)
     changed = place_hooks(cursor_root, hook_command(cursor_root, python))

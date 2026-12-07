@@ -24,6 +24,7 @@ import mcp_bridge  # noqa: E402
 import sync_client  # noqa: E402
 from install_agent_memory_mcp import READ_TOOL_NAMES, TOOL_NAMES  # noqa: E402
 from install_app_agent_channels import COLLABORATION_READ_TOOL_NAMES  # noqa: E402
+from sync_disconnect import kiro_mcp_config, remove_kiro_access  # noqa: E402
 
 TASKS = "https://app.artificial-memory.com/mcp"
 MEMORY = "https://app.artificial-memory.com/agent-memory/mcp"
@@ -84,6 +85,8 @@ class InstallerTests(unittest.TestCase):
             "--codex-config", str(root / "codex/config.toml"), "--claude-config", str(root / "claude.json"),
             "--opencode-root", str(root / "opencode"), "--kimi-channels", str(root / "kimi-channels.json"),
             "--claude-desktop-config", str(root / "claude_desktop_config.json"),
+            "--kiro-config", str(kiro_mcp_config(root, "kiro")),
+            "--kiro-crew-config", str(kiro_mcp_config(root, "kiro-crew")),
         ]
         for service, endpoint in channels.items():
             command += ["--channel", f"{service}={endpoint}"]
@@ -98,6 +101,72 @@ class InstallerTests(unittest.TestCase):
         (root / "codex").mkdir()
         (root / "codex/config.toml").write_text(LEGACY_CODEX, encoding="utf-8")
         (root / "claude.json").write_text(json.dumps(LEGACY_CLAUDE), encoding="utf-8")
+
+    def test_kiro_cli_and_ide_share_channels_and_crew_requires_its_own_opt_in(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.legacy_home(root)
+            shared = kiro_mcp_config(root, "kiro")
+            shared.parent.mkdir(parents=True)
+            other = {"figma": {"url": "https://figma.example/mcp"}}
+            shared.write_text(json.dumps({"mcpServers": other}), encoding="utf-8")
+            crew = kiro_mcp_config(root, "kiro-crew")
+            for providers in [("kiro",), ("kiro", "kiro-crew"), ("kiro",)]:
+                result = self.install(root, *providers)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(json.loads(result.stdout)["providers"], sorted(providers))
+                for path, provider in [(shared, "kiro"), (crew, "kiro-crew")]:
+                    servers = json.loads(path.read_text(encoding="utf-8"))["mcpServers"]
+                    for name in ("agent-platform-collaboration", "agentMemory", "projectContext"):
+                        self.assertEqual(servers[name]["args"][4], provider)
+                        self.assertIs(servers[name]["disabled"], provider not in providers)
+                        self.assertEqual(servers[name]["autoApprove"], [])
+                        self.assertFalse({"env", "headers", "url"} & servers[name].keys())
+                self.assertEqual(json.loads(shared.read_text(encoding="utf-8"))["mcpServers"]["figma"], other["figma"])
+            for provider in ("kiro", "kiro-crew"):
+                self.assertTrue(remove_kiro_access(root, provider))
+                self.assertFalse(remove_kiro_access(root, provider))
+            self.assertEqual(json.loads(shared.read_text(encoding="utf-8")), {"mcpServers": other})
+
+    def test_a_conflict_in_crew_prevents_kiro_from_publishing_shared_access(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.legacy_home(root)
+            crew = kiro_mcp_config(root, "kiro-crew")
+            crew.parent.mkdir(parents=True)
+            original = '{"mcpServers": {"agentMemory": {"url": "https://example.net/mcp"}}}'
+            crew.write_text(original, encoding="utf-8")
+            result = self.install(root, "kiro", "kiro-crew", "codex")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(result.stdout)["failed"], {
+                "kiro": "kiro_crew_scope_conflict", "kiro-crew": "config_name_conflict",
+            })
+            self.assertEqual(json.loads(result.stdout)["providers"], ["codex"])
+            self.assertEqual(crew.read_text(encoding="utf-8"), original)
+            self.assertFalse(kiro_mcp_config(root, "kiro").exists())
+
+    def test_direct_kiro_channel_must_be_disabled_before_the_managed_channel_is_written(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.legacy_home(root)
+            path = kiro_mcp_config(root, "kiro")
+            path.parent.mkdir(parents=True)
+            legacy = {"mcpServers": {"manual-memory": {"url": MEMORY}}}
+            original = json.dumps(legacy)
+            path.write_text(original, encoding="utf-8")
+            result = self.install(root, "kiro", "kiro-crew")
+            self.assertEqual(json.loads(result.stdout)["failed"], {
+                "kiro": "kiro_direct_channel_conflict", "kiro-crew": "kiro_direct_channel_conflict",
+            })
+            self.assertEqual(path.read_text(encoding="utf-8"), original)
+            self.assertFalse(kiro_mcp_config(root, "kiro-crew").exists())
+
+            legacy["mcpServers"]["manual-memory"]["disabled"] = True
+            path.write_text(json.dumps(legacy), encoding="utf-8")
+            result = self.install(root, "kiro", "kiro-crew")
+            self.assertEqual(json.loads(result.stdout)["providers"], ["kiro", "kiro-crew"])
+            self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["mcpServers"]["manual-memory"],
+                             legacy["mcpServers"]["manual-memory"])
 
     def test_every_owner_token_entry_becomes_the_local_bridge_and_other_servers_stay(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -305,6 +374,8 @@ class ConfigureChannelsTests(unittest.TestCase):
         with patch.object(agent_identity.AppAgentIdentity, "register", register), \
                 patch.object(mcp_bridge.Bridge, "check", check), \
                 patch.dict(APP_AGENTS, {
+                    "client_platform": Mock(return_value="macos"),
+                    "installer_accepts": Mock(return_value=True),
                     "installed_local_apps": Mock(return_value=self.local_apps),
                     "claude_desktop_config": Mock(return_value=Path("/home/Claude/claude_desktop_config.json")),
                     "claude_desktop_running": Mock(return_value=self.claude_running),
@@ -314,6 +385,18 @@ class ConfigureChannelsTests(unittest.TestCase):
             receipts = sync_client.configure_app_agent_channels(
                 Path("/release"), self.args, ["codex", "claude"], self.desired, CHANNELS)
         return receipts, run, checked
+
+    def test_an_older_service_defers_project_scoped_apps_before_registering(self) -> None:
+        self.desired["appAgentProviders"] = ["kiro", "kiro-crew"]
+        with patch.dict(APP_AGENTS, {"app_homes": Mock(return_value=SimpleNamespace(staged=True))}):
+            receipts, run, checked = self.configure({}, set())
+        self.assertEqual(receipts, {
+            "kiro": {"status": "deferred", "reason": "selected_projects_only"},
+            "kiro-crew": {"status": "deferred", "reason": "selected_projects_only"},
+        })
+        self.assertEqual(self.order, ["retire:"])
+        self.assertFalse(checked)
+        run.assert_not_called()
 
     def test_each_app_is_registered_and_checked_as_its_agent_before_its_config_changes(self) -> None:
         receipts, run, checked = self.configure({}, {"claude"})
@@ -543,9 +626,11 @@ class StaleAppAgentTests(unittest.TestCase):
 
 
 class SyncStageTests(unittest.TestCase):
-    def run_sync(self, desired_extra: dict, channel_receipts=None, channel_error: Exception | None = None):
+    @staticmethod
+    def run_sync(desired_extra: dict, channel_receipts=None, channel_error: Exception | None = None, chosen=None):
+        chosen = chosen or ["codex"]
         args = SimpleNamespace(
-            provider=["codex"], check_only=False, client_id="fixture", project_mappings=Path("mappings.json"),
+            provider=chosen, check_only=False, client_id="fixture", project_mappings=Path("mappings.json"),
             update_policy="manual", codex_root=Path("codex"), claude_root=Path("claude"),
             control_plane_url="https://app.example", release_trust_file=Path("trust.json"), release_cache=Path("cache"),
             display_name="Mac",
@@ -561,6 +646,8 @@ class SyncStageTests(unittest.TestCase):
         helper.project_profiles_need_update.return_value = False
         helper.context_passports_need_update.return_value = False
         helper.load_project_mappings.return_value = []
+        helper.follower_app_reports.return_value = []
+        helper.follower_apps_need_update.return_value = False
         # The installed client is the release's: the comparison finds nothing to do.
         helper.plan_client_recovery.return_value = {"action": "none", "root": Path("client"), "report": {"recovery": "none"},
                                                     "releaseId": "fixture", "requested": False, "requests": 0}
@@ -579,10 +666,10 @@ class SyncStageTests(unittest.TestCase):
         with patch.object(execution, "preflight_credentials", return_value=credentials) as preflight, \
                 patch.object(execution, "extract_verified", return_value=(Path("a"), Path("b"), Path("c"))), \
                 patch.object(execution, "call", return_value={"command": None}), \
-                patch.object(execution, "receipts", return_value=[{"provider": "codex", "status": "current"}]), \
+                patch.object(execution, "receipts", return_value=[{"provider": "codex", "status": "current"}] if "codex" in chosen else []), \
                 patch.object(execution, "require_scheduler"), \
                 patch("builtins.print"):
-            code = execution.run_locked(args, desired, ["codex"], helper)
+            code = execution.run_locked(args, desired, chosen, helper)
         return code, helper, order, preflight, args
 
     bridged = {"appAgentChannels": [
@@ -614,6 +701,24 @@ class SyncStageTests(unittest.TestCase):
         helper.record_current_connection.assert_called_once_with(args)
         names = [call[0] for call in helper.mock_calls]
         self.assertLess(names.index("record_current_connection"), names.index("configure_managed_mcp_servers"))
+
+    @classmethod
+    def channel_only_reports(cls):
+        for provider, receipt in (("deepseek", {"status": "configured"}),
+                                  ("claude-desktop", {"status": "deferred", "reason": "claude_desktop_running"})):
+            desired = {**cls.bridged, "release": {"releaseId": "fixture", "agentPlatformSha": "c" * 40},
+                       "appAgentProviders": [provider]}
+            code, helper, _, _, _ = cls.run_sync(desired, {provider: receipt}, chosen=[provider])
+            yield provider, receipt, code, helper.report_state.call_args_list[0].args[1]
+
+    def test_channel_only_enrollment_sends_a_valid_release_receipt(self):
+        for provider, receipt, code, report in self.channel_only_reports():
+            with self.subTest(provider=provider):
+                self.assertEqual(code, 0, report)
+                item, = report["providers"]
+                self.assertEqual((item["provider"], item["status"], item["releaseId"], item["agentPlatformSha"]),
+                                 (provider, "current", "fixture", "c" * 40))
+                self.assertEqual(report["mcpState"]["collaboration"][provider], receipt)
 
     def test_a_deferred_app_does_not_mark_memory_and_context_failed(self) -> None:
         receipts = {"codex": {"status": "configured", "participantId": "app-codex-0123456789abcdef"},

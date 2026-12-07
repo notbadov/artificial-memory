@@ -40,9 +40,11 @@ else:
     from common.safe_tar import extract_data_archive  # noqa: E402
 
 # Every app a computer can be connected for; the release's sync client decides how each is served.
-PROVIDERS = ("codex", "claude", "kimi", "opencode", "cursor")
+PROVIDERS = ("codex", "claude", "kimi", "opencode", "cursor", "antigravity", "zcode", "claude-desktop", "deepseek", "kiro", "kiro-crew")
 # What a release's client declares when it knows Cursor (sync_client.CLIENT_CAPABILITIES).
 CURSOR_CAPABILITY = "cursorApp"
+ANTIGRAVITY_CAPABILITY = "antigravityApp"
+ZCODE_CAPABILITY = "zcodeApp"
 
 
 def client_platform() -> str:
@@ -128,6 +130,19 @@ def install(args: argparse.Namespace, token: str) -> dict:
             providers = [provider for provider in providers if provider != "cursor"]
             if not providers:
                 return {"status": "failed", "releaseId": manifest["releaseId"], "detail": "release_without_cursor"}
+        if "antigravity" in providers and ANTIGRAVITY_CAPABILITY not in release_capabilities(script, environment):
+            # The same for Antigravity: it follows with the release that knows it.
+            providers = [provider for provider in providers if provider != "antigravity"]
+            if not providers:
+                return {"status": "failed", "releaseId": manifest["releaseId"], "detail": "release_without_antigravity"}
+        if "zcode" in providers and ZCODE_CAPABILITY not in release_capabilities(script, environment):
+            # And the same for ZCode (2026-10-23).
+            providers = [provider for provider in providers if provider != "zcode"]
+            if not providers:
+                return {"status": "failed", "releaseId": manifest["releaseId"], "detail": "release_without_zcode"}
+        app_only = {"claude-desktop", "deepseek", "kiro", "kiro-crew"}
+        if app_only.intersection(providers) and "appAgentEnrollment" not in release_capabilities(script, environment):
+            return {"status": "failed", "releaseId": manifest["releaseId"], "detail": "release_without_app_agent_enrollment"}
         for provider in providers:
             command += ["--provider", provider]
         if args.schedule_layout == "terminal":

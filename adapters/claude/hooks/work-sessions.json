@@ -5,7 +5,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"$HOME/.claude/agent-platform/scripts/work_session_hook.py\" --provider claude"
+            "command": "@python@ \"$HOME/.claude/agent-platform/scripts/work_session_hook.py\" --provider claude"
           }
         ]
       }
@@ -15,7 +15,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"$HOME/.claude/agent-platform/scripts/work_session_hook.py\" --provider claude"
+            "command": "@python@ \"$HOME/.claude/agent-platform/scripts/work_session_hook.py\" --provider claude"
           }
         ]
       }
@@ -25,7 +25,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"$HOME/.claude/agent-platform/scripts/work_session_hook.py\" --provider claude"
+            "command": "@python@ \"$HOME/.claude/agent-platform/scripts/work_session_hook.py\" --provider claude"
           }
         ]
       }
@@ -35,7 +35,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"$HOME/.claude/agent-platform/scripts/work_session_hook.py\" --provider claude"
+            "command": "@python@ \"$HOME/.claude/agent-platform/scripts/work_session_hook.py\" --provider claude"
           }
         ]
       }

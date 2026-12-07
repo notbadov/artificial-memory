@@ -26,21 +26,22 @@ from pathlib import Path, PurePosixPath
 from .managed_skills import _ignored, reconcile_skills, recorded_from_receipt, skill_digest
 
 PROJECT_SKILL_DIRECTORIES = {"codex": Path(".agents/skills"), "claude": Path(".claude/skills")}
-# Kimi and OpenCode get skills for the whole computer only: they have no project
-# skills directory of their own that the platform owns.
-GLOBAL_ONLY_PROVIDERS = frozenset({"kimi", "opencode"})
+# Kimi, OpenCode, Antigravity and ZCode get skills for the whole computer only: they have no
+# project skills directory of their own that the platform owns (Antigravity's are in the
+# platform's plugin; ZCode's workspace skills are the project's own).
+GLOBAL_ONLY_PROVIDERS = frozenset({"kimi", "opencode", "antigravity", "zcode"})
 MAX_INVENTORY_SKILLS = 300
 MAX_PLUGINS = 50
 # The package rules of Control Plane (organization_skills.py); kept equal by tests.
 EXPORT_TEXT_SUFFIXES = frozenset({
     ".md", ".txt", ".json", ".yaml", ".yml", ".toml", ".py", ".sh", ".ps1", ".js", ".mjs", ".ts",
-    ".csv", ".html", ".css", ".svg", ".xml", ".sql",
-    ".cjs", ".jsx", ".tsx", ".swift", ".rb", ".go", ".rs", ".java", ".kt", ".php", ".lua", ".ini", ".cfg", ".tsv",
+    ".csv", ".html", ".css", ".svg", ".xml", ".xsd", ".geojson", ".sql",
+    ".cjs", ".jsx", ".tsx", ".vue", ".swift", ".rb", ".go", ".rs", ".java", ".kt", ".php", ".lua", ".ini", ".cfg", ".tsv",
 })
-EXPORT_ASSET_SUFFIXES = frozenset({".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico"})
+EXPORT_ASSET_SUFFIXES = frozenset({".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".woff2"})
 EXPORT_MAX_FILES = 500
 EXPORT_MAX_FILE_BYTES = 1024 * 1024
-EXPORT_MAX_TOTAL_BYTES = 4 * 1024 * 1024
+EXPORT_MAX_TOTAL_BYTES = 8 * 1024 * 1024
 
 
 def _read_json(path: Path) -> dict:

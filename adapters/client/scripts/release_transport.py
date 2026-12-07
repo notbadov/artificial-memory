@@ -169,6 +169,14 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         raise ValueError(text("redirect_refused"))
 
 
+def open_credential_request(request: urllib.request.Request, *, timeout: float):
+    """Open one request only at the specified endpoint, using the system TLS trust store."""
+    try:
+        return urllib.request.build_opener(NoRedirect).open(request, timeout=timeout)
+    except ValueError as error:
+        raise urllib.error.URLError("credential request was refused") from error
+
+
 def open_request(base_url: str, path: str, payload: dict):
     url = urllib.parse.urlsplit(base_url)
     if url.scheme != "https" or not url.hostname or url.username or url.password or url.query or url.fragment:
@@ -178,7 +186,7 @@ def open_request(base_url: str, path: str, payload: dict):
         headers={"content-type": "application/json", "accept": "application/json, application/gzip"}, method="POST",
     )
     try:
-        return urllib.request.build_opener(NoRedirect).open(request, timeout=120)
+        return open_credential_request(request, timeout=120)
     except urllib.error.HTTPError as error:
         # Never echo untrusted response bodies (they can include a credential).
         raise ValueError(text("request_rejected", status=error.code)) from error

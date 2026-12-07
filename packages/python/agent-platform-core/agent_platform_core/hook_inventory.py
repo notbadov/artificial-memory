@@ -17,7 +17,7 @@ from pathlib import Path
 MAX_ENTRIES = 200
 EVENT = re.compile(r"^[A-Za-z][A-Za-z0-9_.]{0,59}$")
 MATCHER = re.compile(r"^[A-Za-z0-9_|*.:-]{1,80}$")
-HANDLER_TYPES = frozenset({"command", "http", "prompt", "agent", "mcp_tool"})
+HANDLER_TYPES = frozenset({"command", "http", "prompt", "agent", "mcp_tool", "process"})
 
 
 def _read_json(path: Path) -> dict:
@@ -164,8 +164,14 @@ def hook_inventory(provider: str, *, provider_root: Path, platform_skills: set[s
 
     def owner(handler: dict) -> str:
         command = handler.get("command")
-        text = command if isinstance(command, str) else ""
-        ours = "/agent-platform/" in text or any(f"/skills/{name}/" in text for name in platform_skills)
+        words = [command] if isinstance(command, str) else []
+        # ZCode's hooks are `type: "process"` entries: the script path sits in the arguments.
+        arguments = handler.get("args")
+        words += [word for word in arguments if isinstance(word, str)] if isinstance(arguments, list) else []
+        # One separator for every system: a Windows path names the same folders with backslashes.
+        words = [word.replace("\\", "/") for word in words]
+        ours = any("/agent-platform/" in word or any(f"/skills/{name}/" in word for name in platform_skills)
+                   for word in words)
         return "platform" if ours else "user"
 
     if provider == "kimi":
@@ -173,6 +179,15 @@ def hook_inventory(provider: str, *, provider_root: Path, platform_skills: set[s
     if provider == "opencode":
         return {"disabled": False, "hooks": [],
                 "mods": [{"plugin": name, "enabled": True} for name in _opencode_plugins(provider_root)]}
+    if provider == "zcode":
+        # ZCode keeps its hooks inside cli/config.json under hooks.events; the runner is off
+        # until hooks.enabled is true (adapters/zcode/install.py).
+        config = _read_json(provider_root / "cli" / "config.json")
+        hooks = config.get("hooks") if isinstance(config.get("hooks"), dict) else {}
+        entries = _entries(hooks.get("events"), owner)
+        listed = [{"source": key[0], "plugin": None, "event": key[1], "matcher": key[2], "type": key[3], "count": count}
+                  for key, count in sorted(entries.items(), key=lambda item: tuple(map(str, item[0])))]
+        return {"disabled": hooks.get("enabled") is not True, "hooks": listed[:MAX_ENTRIES], "mods": []}
     settings = _read_json(provider_root / "settings.json") if provider == "claude" else {}
     source = settings if provider == "claude" else _read_json(provider_root / "hooks.json")
     hooks = [{"source": key[0], "plugin": None, "event": key[1], "matcher": key[2], "type": key[3], "count": count}

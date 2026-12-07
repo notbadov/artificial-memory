@@ -14,7 +14,8 @@
         "wheelPlatforms": [
           "macosx_11_0_arm64",
           "macosx_10_9_universal2"
-        ]
+        ],
+        "cryptographyWheels": "adapters/client/runtime/cryptography-modern.lock"
       },
       "darwin-x86_64": {
         "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20260929/cpython-3.12.14%2B20260929-x86_64-apple-darwin-install_only_stripped.tar.gz",
@@ -24,8 +25,10 @@
         "sitePackages": "python/lib/python3.12/site-packages",
         "wheelPlatforms": [
           "macosx_10_15_x86_64",
+          "macosx_10_13_x86_64",
           "macosx_10_9_universal2"
-        ]
+        ],
+        "cryptographyWheels": "adapters/client/runtime/cryptography-intel-macos.lock"
       },
       "windows-x86_64": {
         "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20260929/cpython-3.12.14%2B20260929-x86_64-pc-windows-msvc-install_only_stripped.tar.gz",
@@ -35,7 +38,8 @@
         "sitePackages": "python/Lib/site-packages",
         "wheelPlatforms": [
           "win_amd64"
-        ]
+        ],
+        "cryptographyWheels": "adapters/client/runtime/cryptography-modern.lock"
       }
     }
   },
@@ -45,6 +49,7 @@
     "adapters/client/scripts/command_line.py",
     "adapters/client/scripts/cli_messages.py",
     "adapters/client/scripts/cli_host.py",
+    "packages/typescript/contracts/src/enrollment-apps.json",
     "adapters/client/scripts/cli_credentials.py",
     "adapters/client/scripts/cli_engine.py",
     "adapters/client/scripts/cli_connection.py",

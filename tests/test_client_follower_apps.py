@@ -10,6 +10,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -215,11 +216,12 @@ class FollowerAppTests(unittest.TestCase):
             self.assertEqual(reports[0]["error"], said)
 
     def test_the_client_accepts_every_app_and_says_so(self):
-        source = (ROOT / "adapters/client/scripts/sync_client.py").read_text(encoding="utf-8")
-        self.assertIn('choices=("codex", "claude", "kimi", "opencode", "cursor")', source)
-        self.assertIn('"appProviders"', source)
-        bootstrap = (ROOT / "adapters/client/scripts/companion_install.py").read_text(encoding="utf-8")
-        self.assertIn('PROVIDERS = ("codex", "claude", "kimi", "opencode", "cursor")', bootstrap)
+        installer = load("follower_companion_install", "companion_install.py")
+        self.assertTrue({"kimi", "opencode"}.issubset(installer.PROVIDERS))
+        self.assertIn("appProviders", MODULE.CLIENT_CAPABILITIES)
+        for provider in installer.PROVIDERS:
+            with self.subTest(provider=provider), patch.object(sys, "argv", ["sync_client.py", "--provider", provider]):
+                self.assertEqual(MODULE.parse_args().provider, [provider])
 
     def test_a_computer_with_only_kimi_chosen_synchronizes(self):
         args = SimpleNamespace(
@@ -269,6 +271,126 @@ class FollowerAppTests(unittest.TestCase):
         self.assertEqual([(item["provider"], item["status"], item["releaseId"]) for item in payload["providers"]],
                          [("kimi", "updated", "release-1")])
         self.assertEqual(payload["syncOutcome"], {"status": "succeeded", "stage": None})
+
+
+@unittest.skipUnless((ROOT / "shared/skills").is_dir(),
+                     "Kimi's adapter installs the platform's skills and policies, which arrive in a signed release "
+                     "and are not in the public copy of the client")
+class KimiDesktopPluginTests(unittest.TestCase):
+    """24.10.2026: Kimi Desktop rebuilt its runtime home. plugins/installed.json kept the
+    platform's plugin as enabled, plugins/managed/agent-platform was gone, Kimi loaded none of
+    its tools, and the synchronization said Kimi was current, because the desktop app was left to
+    its own bootstrap and only the record of the installation was compared."""
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.base = Path(directory.name)
+        self.home = self.base / "home"
+        self.data_root = self.home / "kimi-desktop"
+        self.kimi_home = self.data_root / "daimon-share/daimon/runtime/kimi-code/home"
+        self.kimi_home.mkdir(parents=True)
+        environment = dict(os.environ)
+        original_home = Path.home
+        Path.home = classmethod(lambda cls: self.home)
+        for name in ("KIMI_CODE_HOME", "AGENT_PLATFORM_SKILL_BACKUP_ROOT"):
+            os.environ.pop(name, None)
+        os.environ.update({"HOME": str(self.home), "KIMI_DESKTOP_DATA_ROOT": str(self.data_root),
+                           "ARTIFICIAL_MEMORY_LANG": "en"})
+
+        def restore():
+            Path.home = original_home
+            os.environ.clear()
+            os.environ.update(environment)
+
+        self.addCleanup(restore)
+        self.adapter = load_adapter()
+        self.running = False
+        self.adapter.kimi_desktop_is_running = lambda: self.running
+        self.args = SimpleNamespace(codex_root=self.home / ".codex", claude_config=self.home / ".claude.json",
+                                    app_agent_services={"collaboration", "agentMemory", "projectContext"})
+        self.state = self.base / "mirrored-apps.json"
+        self.desired = {**DESIRED, "providers": ["kimi"]}
+        self.installed = []
+
+    def run_adapter(self, command, **_):
+        """The release's adapter, as the client starts it, in this process: the Kimi Desktop of
+        this test is never the one of the computer that runs it."""
+        self.assertNotIn("--no-desktop", command)
+        self.installed.append(command)
+        adapter = load_adapter()
+        adapter.kimi_desktop_is_running = lambda: self.running
+        with patch.object(adapter.sys, "argv", command[1:]), patch("builtins.print"):
+            adapter.main()
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    def synchronize(self) -> dict:
+        reports = MODULE.follower_app_reports(ROOT, ["kimi"])
+        globals_ = MODULE.apply_mirrored_platform.__globals__
+        with patch.dict(globals_, {"kimi_adapter": lambda root: self.adapter,
+                                   "KIMI_APP_AGENT_CHANNELS": self.base / "no-channels.json",
+                                   "KIMI_MANAGED_MIRROR": self.base / "no-mirror.json"}), \
+                patch.object(MODULE.subprocess, "run", side_effect=self.run_adapter):
+            MODULE.apply_mirrored_platform(ROOT, self.args, self.desired, self.base, reports, self.state)
+        return reports[0]
+
+    def test_a_plugin_lost_with_its_record_kept_is_reported_and_restored_by_the_next_sync(self):
+        plugin = self.kimi_home / "plugins/managed/agent-platform"
+        # Kimi Desktop alone on this computer is Kimi on this computer.
+        self.assertEqual(MODULE.follower_app_reports(ROOT, ["kimi"])[0]["status"], "current")
+        first = self.synchronize()
+        self.assertEqual((first["status"], first["releaseId"]), ("updated", "release-1"), first.get("error"))
+        self.assertTrue(self.adapter.desktop_plugin_state(self.kimi_home)["intact"])
+        self.assertEqual(len(self.installed), 1)
+        # Nothing changed: nothing runs.
+        self.assertEqual(self.synchronize()["status"], "current")
+        self.assertEqual(len(self.installed), 1)
+
+        # The desktop app rebuilt its runtime home: the record stays, the files are gone.
+        import shutil
+        shutil.rmtree(plugin)
+        state = self.adapter.desktop_plugin_state(self.kimi_home)
+        self.assertEqual((state["registered"], state["enabled"], state["onDisk"], state["intact"]),
+                         (True, True, False, False))
+        # While Kimi is open nothing is written, and the receipt says what is wrong.
+        self.running = True
+        busy = self.synchronize()
+        self.assertEqual(busy["status"], "failed")
+        self.assertIn("its files are gone", busy["error"])
+        self.assertIn("Close Kimi", busy["error"])
+        self.assertEqual(len(self.installed), 1)
+        self.assertFalse(plugin.exists())
+        # The first sync after Kimi is closed puts it back.
+        self.running = False
+        restored = self.synchronize()
+        self.assertEqual(restored["status"], "updated", restored.get("error"))
+        self.assertEqual(len(self.installed), 2)
+        self.assertTrue(self.adapter.desktop_plugin_state(self.kimi_home)["intact"])
+        self.assertEqual(self.synchronize()["status"], "current")
+
+    def test_a_plugin_whose_files_were_changed_is_installed_again(self):
+        self.synchronize()
+        manifest = self.kimi_home / "plugins/managed/agent-platform/kimi.plugin.json"
+        manifest.write_text("{}", encoding="utf-8")
+        self.assertFalse(self.adapter.desktop_plugin_state(self.kimi_home)["matchesPackage"])
+        self.assertEqual(self.synchronize()["status"], "updated")
+        self.assertEqual(len(self.installed), 2)
+        self.assertNotEqual(manifest.read_text(encoding="utf-8"), "{}")
+
+    def test_kimi_desktop_is_left_alone_when_the_owner_did_not_choose_kimi(self):
+        self.desired = dict(DESIRED)
+        reports = [{"provider": "claude", "status": "current"}]
+        with patch.dict(MODULE.apply_mirrored_platform.__globals__, {"kimi_adapter": lambda root: self.adapter}), \
+                patch.object(MODULE.subprocess, "run", side_effect=AssertionError("nothing may run")):
+            MODULE.apply_mirrored_platform(ROOT, self.args, self.desired, self.base, reports, self.state)
+        self.assertFalse((self.kimi_home / "plugins").exists())
+
+
+def load_adapter():
+    spec = importlib.util.spec_from_file_location("kimi_adapter_under_test", ROOT / "adapters/kimi/install.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 class OrganizationSkillPathTests(unittest.TestCase):

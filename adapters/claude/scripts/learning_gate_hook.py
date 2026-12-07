@@ -67,7 +67,10 @@ def read_state(event: dict[str, Any]) -> dict[str, Any] | None:
 
 def session_start_context(event: dict[str, Any]) -> dict[str, Any]:
     session = session_id(event)
-    claude_root = Path.home() / ".claude"
+    # The home the platform was installed into: this script lives in <home>/agent-platform/scripts.
+    # The app's own ~/.claude, or the private home a computer in the scope of selected projects
+    # installs into (adapters/client/scripts/sync_activation.py), whose folders run this copy.
+    claude_root = Path(__file__).resolve().parents[2]
     environment_file = os.environ.get("CLAUDE_ENV_FILE")
     if environment_file:
         with Path(environment_file).open("a", encoding="utf-8") as handle:

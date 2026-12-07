@@ -11,6 +11,7 @@ import os from "node:os";
 import path from "node:path";
 
 import { RuntimeError, ensureRuntime, isolatedEnvironment, runtimeBase } from "./runtime.mjs";
+import { runMcp } from "./mcp-command.mjs";
 import { TRUSTED_KEYS } from "./trust.mjs";
 
 export const DEFAULT_ORIGIN = "https://app.artificial-memory.com";
@@ -28,6 +29,7 @@ export const COMMANDS = [
   ["connect", "connect this computer (a confirmation code is entered in the browser)"],
   ["sync", "synchronize now"],
   ["status", "what is connected, the last synchronization, the background schedule"],
+  ["check", "check that every AI app reaches tasks, memory and project context"],
   ["consents", "review skills with programs and servers that wait for your approval"],
   ["schedule", "turn the hourly background synchronization on or off"],
   ["disconnect", "end the connection: revoke access on the server and remove it here"],
@@ -108,9 +110,10 @@ export function usage() {
     "Artificial Memory in the terminal: connect this computer, synchronize it, disconnect it.",
     "",
     "commands:",
+    "  mcp         configure MCP for an AI app (run mcp --help for options)",
     ...COMMANDS.map(([name, summary]) => `  ${name.padEnd(width)}  ${summary}`),
     "",
-    "A command first installs or updates the signed Artificial Memory runtime and checks its signature.",
+    "Computer commands verify the Artificial Memory runtime signature before installing or updating it.",
     "  npx artificial-memory <command> --help   the options of a command",
     "  npx artificial-memory --version          the version of this package",
   ].join("\n");
@@ -143,6 +146,9 @@ export async function main(argv, {
   if (answered !== null) return answered;
   let pointer;
   try {
+    if (argv[0] === "mcp") {
+      return runMcp(argv.slice(1), {origin: runtimeOrigin(environment), platform: platform ?? process.platform, spawn, out, log});
+    }
     let kept;
     ({ pointer, kept } = await ensureRuntime({
       home, origin: runtimeOrigin(environment), keys, fetcher, spawn, ...(platform ? { platform } : {}),

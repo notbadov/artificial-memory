@@ -128,6 +128,13 @@ class ProcessGuard:
         setattr(owner, name, value)
 
     def install(self) -> "ProcessGuard":
+        # CPython 3.13 can route even close_fds=True Popen calls through os.posix_spawn
+        # (gh-113117). That primitive is deliberately refused below; permitted Python
+        # children must use Popen's fork/exec path instead. This documented control
+        # is scoped to this guard and restored by remove(), including nested guards.
+        # https://docs.python.org/3.13/library/subprocess.html#disabling-use-of-vfork-or-posix-spawn
+        if hasattr(subprocess, "_USE_POSIX_SPAWN"):
+            self.replace(subprocess, "_USE_POSIX_SPAWN", False)
         original = subprocess.Popen.__init__
         signature = inspect.signature(original)
         guard = self

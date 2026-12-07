@@ -33,6 +33,7 @@ from agent_platform_core.external_skills import (
     utc_now,
     validate_external_skill_state_manifest,
 )
+from agent_platform_core.hook_interpreter import interpreter, render_hooks
 from agent_platform_core.managed_skills import (
     default_backup_root,
     platform_skill_sources,
@@ -54,6 +55,12 @@ MEMORY_DEFAULT_URL = "https://app.artificial-memory.com/agent-memory/mcp"
 # Every hook the platform installs runs a script from this directory. An entry that does so
 # is the platform's own and is replaced on each install; anything else is the person's.
 MANAGED_HOOK_MARKER = "agent-platform/scripts/"
+# The status line the platform installs: it keeps Claude Code's usage windows and then shows the
+# person's own status line, which it wraps (adapters/claude/scripts/usage_statusline.py).
+STATUSLINE_MARKER = "agent-platform/scripts/usage_statusline.py"
+STATUSLINE_COMMAND = '@python@ "$HOME/.claude/agent-platform/scripts/usage_statusline.py"'
+# Keys of a status line that are about how it is shown, kept on the platform's own.
+STATUSLINE_DISPLAY_KEYS = ("padding", "refreshInterval", "hideVimModeIndicator")
 
 
 def parse_args() -> argparse.Namespace:
@@ -72,6 +79,9 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--external-skill-reconciliation-receipt", type=Path)
     parser.add_argument("--skill-delivery-manifest", type=Path)
     parser.add_argument("--skill-backup-root", type=Path, default=default_backup_root("claude"))
+    # The interpreter the platform's hooks start their scripts with: the managed client's own,
+    # which has the packages of the agent's identity (agent_platform_core.hook_interpreter).
+    parser.add_argument("--python", default=sys.executable)
     return parser.parse_args()
 
 
@@ -226,7 +236,41 @@ def merge_hook_settings(settings: dict[str, Any], hook_fragment: dict[str, Any])
         target_hooks[event_name] = [*filtered, *entries]
 
 
-def install_settings(platform_root: Path, target: Path) -> None:
+def statusline_wrapped_path(claude_root: Path) -> Path:
+    return claude_root / "agent-platform" / "statusline-wrapped.json"
+
+
+def install_statusline(settings: dict[str, Any], claude_root: Path, python: str) -> str:
+    """Put the platform's status line in place and keep the person's own one inside it.
+
+    The status line is the only place Claude Code shows the five-hour and seven-day windows
+    (Pro and Max only). A person's own status line command is kept in
+    `statusline-wrapped.json` and run by the platform's with the same input, so it shows what it
+    showed. One that is not a command is left alone, and then the windows are not kept. Returns
+    what was done: installed, wrapped or left."""
+    current = settings.get("statusLine")
+    wrapped = statusline_wrapped_path(claude_root)
+    command = render_hooks({"command": STATUSLINE_COMMAND}, python)["command"]
+    if isinstance(current, dict) and STATUSLINE_MARKER in str(current.get("command", "")).replace("\\", "/"):
+        # Ours already: the person's line stays where an earlier install kept it.
+        settings["statusLine"] = {**current, "type": "command", "command": command}
+        return "wrapped" if wrapped.is_file() else "installed"
+    if current is not None and not (isinstance(current, dict) and current.get("type") == "command"
+                                    and isinstance(current.get("command"), str) and current["command"].strip()):
+        return "left"
+    if isinstance(current, dict):
+        atomic_write(wrapped, json.dumps({"version": 1, "statusLine": current}, ensure_ascii=False, indent=2) + "\n")
+        settings["statusLine"] = {**{key: current[key] for key in STATUSLINE_DISPLAY_KEYS if key in current},
+                                  "type": "command", "command": command}
+        return "wrapped"
+    # No status line: the platform's prints nothing, which is what Claude Code showed before.
+    if wrapped.exists():
+        wrapped.unlink()
+    settings["statusLine"] = {"type": "command", "command": command}
+    return "installed"
+
+
+def install_settings(platform_root: Path, target: Path, python: str | None = None) -> None:
     settings = read_json(target)
     fragment = read_json(platform_root / "adapters" / "claude" / "settings.fragment.json")
     hooks_root = platform_root / "adapters" / "claude" / "hooks"
@@ -241,7 +285,10 @@ def install_settings(platform_root: Path, target: Path) -> None:
             if not isinstance(entries, list):
                 raise SystemExit(f"Claude hook fragment event must be a list: {event_name}")
             combined.setdefault(event_name, []).extend(entries)
-    merge_hook_settings(settings, {"hooks": combined})
+    # Each command names the interpreter of the hooks; the entries of an earlier install (with
+    # `python3` from PATH among them) are the platform's by MANAGED_HOOK_MARKER and are replaced.
+    merge_hook_settings(settings, {"hooks": render_hooks(combined, interpreter(python))})
+    install_statusline(settings, target.parent, interpreter(python))
     environment = settings.setdefault("env", {})
     if not isinstance(environment, dict):
         raise SystemExit("Claude settings env must be a JSON object")
@@ -313,6 +360,7 @@ def main() -> None:
     if not (platform_root / "shared" / "skills").is_dir() or not adapter_root.is_dir():
         raise SystemExit(f"invalid agent-platform root: {platform_root}")
 
+    hook_python = interpreter(args.python)
     claude_root.mkdir(parents=True, exist_ok=True)
     external_registry, external_state = load_external_state(
         platform_root, args.external_skill_state_manifest
@@ -344,7 +392,7 @@ def main() -> None:
         extra={"work_session_hook.py": platform_root / "adapters" / "common" / "work_session_hook.py"},
     )
     install_instructions(platform_root, claude_root / "CLAUDE.md")
-    install_settings(platform_root, claude_root / "settings.json")
+    install_settings(platform_root, claude_root / "settings.json", hook_python)
     install_launcher(adapter_root / "scripts" / "claude-mode", args.bin_dir.expanduser().resolve() / "claude-mode")
 
     memory_status = "skipped"
@@ -389,6 +437,8 @@ def main() -> None:
         "managed_external_skill_digests": {identifier: skills["managed"][identifier] for identifier in managed_external},
         "external_skill_state_source": external_state["source"],
         "external_skill_registry_digest": external_skill_registry_digest(external_registry),
+        # The interpreter the hooks name: a client with another one installs them again.
+        "hook_python": hook_python,
     }
     atomic_write(
         claude_root / "agent-platform-install.json",

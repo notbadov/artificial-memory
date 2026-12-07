@@ -1,10 +1,11 @@
 # artificial-memory
 
 Artificial Memory in the terminal: connect a computer, synchronize it and disconnect it without
-the desktop application. An alternative to the application, not a replacement.
+a desktop application.
 
 ```
 npx artificial-memory connect       # shows a 6-digit code; you confirm it in the browser
+npx artificial-memory check         # checks access to tasks, memory and context for each app
 npx artificial-memory status
 npx artificial-memory sync
 npx artificial-memory sync --repair # also retry a release whose client did not start here
@@ -19,10 +20,10 @@ has to be installed.
 
 ## What this package is
 
-Only a launcher, with no dependencies and no install scripts:
+The package has no dependencies or install scripts. For computer commands such as `connect` and `check`, it launches the signed runtime:
 
 1. It reads `https://app.artificial-memory.com/downloads/client-runtime/latest.json`, the same
-   index Desktop Companion reads.
+   index Companion β reads.
 2. It verifies the runtime's signed description with the release key built into
    `src/trust.mjs` (ed25519, key id `home-server-2026-09`), downloads the archive, checks its
    size and SHA-256 against the signed description, unpacks it, and starts the interpreter once
@@ -34,9 +35,10 @@ Only a launcher, with no dependencies and no install scripts:
 3. It runs `bootstrap/command_line.py` from that runtime with the runtime's own Python and
    passes the command on.
 
-Everything that touches a connection or an AI app lives in the signed runtime and in the signed
-release the runtime installs (`command_line.py`, `sync_client.py`). Their source is in the same
-repository as this launcher: https://github.com/notbadov/artificial-memory
+Computer enrollment and synchronization live in the signed runtime and the client it installs
+(`command_line.py`, `sync_client.py`). The separate `mcp` command is included in the npm
+package and can show or apply an app's connector settings without enrolling the computer.
+Source: https://github.com/notbadov/artificial-memory
 
 The runtime directory `~/.agent-platform/runtime/` is shared with the desktop application: when
 both are installed they use one runtime and one copy of everything.
@@ -47,8 +49,9 @@ both are installed they use one runtime and one copy of everything.
   record of this connection.
 - The access key of the connection: in the macOS Keychain, or in a file protected for your
   Windows account (DPAPI). It is never printed and never passed on a command line.
-- The settings of the AI apps you chose (Codex, Claude Code, Kimi, OpenCode): the connection to
-  memory, tasks and project context, and the skills and rules of your space.
+- The settings of the AI apps you chose (for example Claude Code, Codex, Cursor, Antigravity, Kimi,
+  OpenCode): the connection to memory, tasks and project context, and the skills and rules of
+  your space.
 - One background job that synchronizes once an hour: a launchd job on macOS, a Scheduled Task
   on Windows. `schedule off` removes it, `schedule on` puts it back.
 
@@ -77,4 +80,18 @@ run.
 
 - What the command does, step by step: https://app.artificial-memory.com/cli
 - Source and issues: https://github.com/notbadov/artificial-memory
-- The desktop application: https://app.artificial-memory.com/download
+- The Companion β desktop application: https://app.artificial-memory.com/download
+
+## Connect an AI application over MCP
+
+Run `npx artificial-memory mcp --help` to list application IDs. For example,
+`npx artificial-memory mcp opencode tasks` shows OpenCode's setup and login commands.
+Use `memory` or `context` to connect a different resource. `--config` prints just the
+configuration or endpoint. If your workspace offers a combined MCP address, choose
+`unified` for one sign-in with separate permissions for the three services. `--apply` runs the native add command for supported CLIs.
+Use `--open` to open the same app-specific setup in your browser. Use `--save DIRECTORY`
+to export files for Kimi Desktop, Kiro Power, DeepSeek Harness or a JSON-based client.
+For example, `npx artificial-memory mcp kiro-cloud tasks --save ./am-kiro-power` creates
+both Power files. For Kimi Desktop, install the exported directory with `/plugins install`.
+Web applications ask you to authorize the connector in your account. To end access,
+revoke the connection in Artificial Memory.

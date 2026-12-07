@@ -34,11 +34,26 @@ class ClientConsentTests(unittest.TestCase):
     def pending(self) -> list[dict]:
         return json.loads((self.root / "pending-consents.json").read_text(encoding="utf-8"))["items"]
 
+    def test_local_catalog_install_waits_even_on_a_legacy_computer(self):
+        server = {"id": "mcp-playwright", "configKey": "playwright", "enabled": True,
+                  "approvalMode": "prompt", "url": "catalog:playwright@0.0.86"}
+        self.assertEqual(sync_client.servers_the_owner_agreed_to([server], self.root), [])
+        self.assertTrue(sync_client.grant_consent(self.pending()[0]["key"], self.root))
+        self.assertEqual(sync_client.servers_the_owner_agreed_to([server], self.root), [server])
+        changed = {**server, "url": "catalog:playwright@next"}
+        self.assertEqual(sync_client.servers_the_owner_agreed_to([changed], self.root), [])
+
     def test_what_was_in_use_before_is_accepted_and_new_programs_wait(self) -> None:
         notes = self.stage("notes", {"SKILL.md": "# Notes"})
         release = self.stage("release", {"SKILL.md": "# Release", "scripts/run.py": "print('v1')"})
-        # The first run on a computer: everything it already had is kept.
-        kept = sync_client.skills_the_owner_agreed_to([notes, release], self.staging, self.root)
+        from sync_footprint import skill_digest
+        import shutil
+        local = self.root.parent / "installed"
+        shutil.copytree(self.staging / "release", local / "release")
+        receipt = self.root.parent / "receipt.json"
+        receipt.write_text(json.dumps({"managed_skill_digests": {"release": skill_digest(local / "release")}}), encoding="utf-8")
+        kept = sync_client.skills_the_owner_agreed_to([notes, release], self.staging, self.root,
+                                                     legacy_installs=((local, receipt),))
         self.assertEqual([item["id"] for item in kept], ["notes", "release"])
         self.assertEqual(self.pending(), [])
 
@@ -147,12 +162,20 @@ class ClientConsentTests(unittest.TestCase):
         moved = [{**servers[0], "url": "https://elsewhere.example/mcp"}]
         self.assertEqual(sync_client.servers_the_owner_agreed_to(moved, self.root)[0]["approvalMode"], "prompt")
 
-    def test_each_kind_keeps_what_was_in_use_when_it_is_first_asked_about(self) -> None:
-        # The skills step runs before the servers step in one synchronization.
-        sync_client.skills_the_owner_agreed_to([self.stage("old", {"run.py": "x"})], self.staging, self.root)
+    def test_unproven_installations_and_damaged_records_require_a_local_decision(self) -> None:
+        self.assertEqual(sync_client.skills_the_owner_agreed_to([self.stage("old", {"run.py": "x"})], self.staging, self.root), [])
         server = {"id": "s1", "configKey": "crm", "url": "https://crm.example/mcp", "approvalMode": "approve", "enabled": True}
+        self.assertEqual(sync_client.servers_the_owner_agreed_to([server], self.root)[0]["approvalMode"], "prompt")
+        key = next(i["key"] for i in self.pending() if i["kind"] == "mcp")
+        self.assertTrue(sync_client.grant_consent(key, self.root))
         self.assertEqual(sync_client.servers_the_owner_agreed_to([server], self.root)[0]["approvalMode"], "approve")
-        self.assertEqual(self.pending(), [])
+        for damaged in ("{", "{}", None):
+            path = self.root / "consents.json"
+            if damaged is None:
+                path.unlink()
+            else:
+                path.write_text(damaged, encoding="utf-8")
+            self.assertEqual(sync_client.servers_the_owner_agreed_to([server], self.root)[0]["approvalMode"], "prompt")
 
     def test_skills_and_servers_wait_side_by_side(self) -> None:
         sync_client.settle_consents([], "skill", self.root)

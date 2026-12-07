@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import ssl
 import sys
 import threading
 import urllib.error
@@ -25,12 +24,28 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from agent_identity import APP_AGENT_PROVIDERS, AgentIdentityError, AppAgentIdentity  # noqa: E402
+from release_transport import open_credential_request
 from sync_messages import text  # noqa: E402
 
 MAX_MESSAGE_BYTES = 8 * 1024 * 1024
 REQUEST_TIMEOUT_SECONDS = 120
 # The services a bridge forwards to; `service_name` says what a person calls each.
 SERVICES = ("collaboration", "agentMemory", "projectContext")
+# The client name of the connection check (sync_connection_check.py): the app itself did not
+# start that session, so it is no evidence that the app made contact.
+CHECK_CLIENT_NAME = "artificial-memory-connection-check"
+# Antigravity counts the 24-character plugin and server prefix against its
+# 64-character tool name limit. Its aliases belong to this bridge, so the
+# service and the other clients keep the canonical names.
+ANTIGRAVITY_MEMORY_TOOL_ALIASES = {
+    "generate_agent_thread_archive_memory_proposals": "generate_agent_thread_archive_proposals",
+    "generate_project_memory_frontmatter_proposals": "generate_project_frontmatter_proposals",
+    "generate_project_memory_quality_proposals": "generate_memory_quality_proposals",
+    "get_project_memory_proposal_catalog_status": "get_memory_proposal_catalog_status",
+}
+ANTIGRAVITY_MEMORY_CANONICAL_NAMES = {
+    alias: canonical for canonical, alias in ANTIGRAVITY_MEMORY_TOOL_ALIASES.items()
+}
 
 
 class BridgeError(RuntimeError):
@@ -66,7 +81,41 @@ def refusal_message(service: str, reason: str) -> str:
         return text("bridge_agent_revoked", service=name)
     if reason == "app_agent_other_connection":
         return text("bridge_agent_other_connection", service=name)
+    if reason == "app_agent_clock_window":
+        return text("bridge_agent_clock_window", service=name)
     return text("bridge_not_connected", service=name, reason=reason)
+
+
+def is_connection_check(request: dict) -> bool:
+    params = request.get("params")
+    client = params.get("clientInfo") if isinstance(params, dict) else None
+    return isinstance(client, dict) and client.get("name") == CHECK_CLIENT_NAME
+
+
+def canonical_memory_tool_call(request: Any) -> Any:
+    if not isinstance(request, dict) or request.get("method") != "tools/call":
+        return request
+    params = request.get("params")
+    name = params.get("name") if isinstance(params, dict) else None
+    if not isinstance(name, str) or name not in ANTIGRAVITY_MEMORY_CANONICAL_NAMES:
+        return request
+    return {**request, "params": {**params, "name": ANTIGRAVITY_MEMORY_CANONICAL_NAMES[name]}}
+
+
+def alias_memory_tool_list(answer: dict) -> dict:
+    result = answer.get("result")
+    tools = result.get("tools") if isinstance(result, dict) else None
+    if not isinstance(tools, list):
+        return answer
+    translated = []
+    for tool in tools:
+        name = tool.get("name") if isinstance(tool, dict) else None
+        if isinstance(name, str) and name in ANTIGRAVITY_MEMORY_CANONICAL_NAMES:
+            raise BridgeError("mcp_tool_alias_conflict")
+        if isinstance(name, str) and name in ANTIGRAVITY_MEMORY_TOOL_ALIASES:
+            tool = {**tool, "name": ANTIGRAVITY_MEMORY_TOOL_ALIASES[name]}
+        translated.append(tool)
+    return {**answer, "result": {**result, "tools": translated}}
 
 
 class Bridge:
@@ -81,6 +130,7 @@ class Bridge:
         self.identity = identity
         self.endpoint = endpoint
         self.service = service
+        self.alias_memory_tools = service == "agentMemory" and identity.provider == "antigravity"
         self.output = output or sys.stdout
         self.session_id: str | None = None
         self._write_lock = threading.Lock()
@@ -104,9 +154,7 @@ class Bridge:
             headers["Mcp-Session-Id"] = self.session_id
         request = urllib.request.Request(self.endpoint, data=body, headers=headers, method="POST")
         try:
-            with urllib.request.urlopen(
-                request, timeout=REQUEST_TIMEOUT_SECONDS, context=ssl.create_default_context(),
-            ) as response:
+            with open_credential_request(request, timeout=REQUEST_TIMEOUT_SECONDS) as response:
                 return (response.status, response.headers.get("Content-Type", ""),
                         response.read(MAX_MESSAGE_BYTES + 1), response.headers.get("Mcp-Session-Id"))
         except urllib.error.HTTPError as error:
@@ -166,12 +214,23 @@ class Bridge:
         requests = message if isinstance(message, list) else [message]
         ids = [item.get("id") for item in requests if isinstance(item, dict) and "id" in item and "method" in item]
         try:
-            answers = self.forward(line.encode("utf-8"))
+            body = line.encode("utf-8")
+            if self.alias_memory_tools:
+                translated = [canonical_memory_tool_call(item) for item in requests]
+                if translated != requests:
+                    body = json.dumps(translated if isinstance(message, list) else translated[0]).encode("utf-8")
+            answers = self.forward(body)
+            if self.alias_memory_tools:
+                list_ids = [item["id"] for item in requests if isinstance(item, dict)
+                            and "id" in item and item.get("method") == "tools/list"]
+                answers = [alias_memory_tool_list(answer) if isinstance(answer, dict)
+                           and "id" in answer and answer["id"] in list_ids else answer for answer in answers]
             for answer in answers:
                 self.emit(answer)
             # Only an actual app request is evidence of contact. check() deliberately
             # bypasses handle(), so sync probes and session issuance never count.
-            initialized = {item.get("id") for item in requests if isinstance(item, dict) and item.get("method") == "initialize"}
+            initialized = {item.get("id") for item in requests if isinstance(item, dict) and item.get("method") == "initialize"
+                           and not is_connection_check(item)}
             if any(answer.get("id") in initialized and "result" in answer for answer in answers):
                 try:
                     self.identity.report_contact()
@@ -183,10 +242,13 @@ class Bridge:
         except Exception as error:  # every request gets an answer, never silence
             reason = str(error) if isinstance(error, (BridgeError, AgentIdentityError)) else (
                 f"bridge_internal_error_{type(error).__name__}")
-            print(f"agent-platform bridge: {reason}", file=sys.stderr, flush=True)
+            correlation = ""
+            if isinstance(error, AgentIdentityError) and error.request_id:
+                correlation = f" (request_id={error.request_id})"
+            print(f"agent-platform bridge: {reason}{correlation}", file=sys.stderr, flush=True)
             for request_id in ids:
                 self.emit({"jsonrpc": "2.0", "id": request_id, "error": {
-                    "code": -32000, "message": refusal_message(self.service, reason),
+                    "code": -32000, "message": refusal_message(self.service, reason) + correlation,
                 }})
 
     def run(self, source=None) -> None:

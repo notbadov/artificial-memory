@@ -12,10 +12,10 @@ it is used.
 from __future__ import annotations
 
 import argparse
-import os
 import re
 from pathlib import Path
 
+from sync_base import app_homes, person_app_homes
 from sync_messages import text
 
 RULE_BLOCK_ID = re.compile(r"rules-[a-z0-9][a-z0-9._-]{0,120}")
@@ -24,6 +24,11 @@ RULE_BLOCK = re.compile(
     re.DOTALL,
 )
 MAX_RULE_BLOCKS_BYTES = 128 * 1024
+# Antigravity reads at most this many bytes of one rule file and cuts the rest on a line boundary
+# (adapters/antigravity/install.py, which a test holds equal): rules that would not fit are not
+# placed there, and the app's receipt says so.
+ANTIGRAVITY_RULES = Path("plugins") / "artificial-memory" / "rules" / "AGENTS.md"
+ANTIGRAVITY_RULE_FILE_LIMIT = 24_000
 
 
 def instruction_rule_blocks(desired: dict) -> list[tuple[str, str]] | None:
@@ -61,20 +66,24 @@ def with_instruction_rule_blocks(content: str, blocks: list[tuple[str, str]]) ->
 
 
 def instruction_files(args: argparse.Namespace, providers: list[str], home: Path | None = None) -> list[Path]:
-    """The instruction file of every app this computer has the platform in."""
+    """The instruction file of every app this computer has the platform in: in the homes this run
+    installs into, or, for `home`, in the apps' own homes there (ending a connection)."""
 
-    home = home or Path.home()
+    homes = app_homes(args) if home is None else person_app_homes(args, home)
     files: list[Path] = []
     if "claude" in providers:
-        files.append((getattr(args, "claude_root", None) or home / ".claude") / "CLAUDE.md")
+        files.append(homes.claude_root / "CLAUDE.md")
     if "codex" in providers:
-        files.append((getattr(args, "codex_root", None) or home / ".codex") / "AGENTS.md")
+        files.append(homes.codex_root / "AGENTS.md")
     # Kimi Code and OpenCode: only where the platform already keeps an instruction file.
-    kimi = os.environ.get("KIMI_CODE_HOME")
-    kimi_home = Path(kimi).expanduser() if kimi and home == Path.home() else home / ".kimi-code"
-    for candidate in (kimi_home / "AGENTS.md", home / ".config" / "opencode" / "agent-platform" / "AGENTS.md"):
+    for candidate in (homes.kimi_home / "AGENTS.md", homes.opencode_root / "agent-platform" / "AGENTS.md"):
         if candidate.is_file():
             files.append(candidate)
+    # Antigravity last: rules too large for it fail it after every other app has them.
+    if (homes.antigravity_root / ANTIGRAVITY_RULES).is_file():
+        files.append(homes.antigravity_root / ANTIGRAVITY_RULES)
+    if (homes.zcode_root / "AGENTS.md").is_file():
+        files.append(homes.zcode_root / "AGENTS.md")
     return files
 
 
@@ -92,6 +101,12 @@ def apply_instruction_rules(args: argparse.Namespace, desired: dict, providers: 
         for path in instruction_files(args, providers, home):
             current = path.read_text(encoding="utf-8") if path.is_file() else ""
             updated = with_instruction_rule_blocks(current, blocks)
+            if path.parts[-4:] == ANTIGRAVITY_RULES.parts and len(updated.encode("utf-8")) > ANTIGRAVITY_RULE_FILE_LIMIT:
+                target = next((item for item in reports if item.get("provider") == "antigravity"), None)
+                if target is not None:
+                    target["status"] = "failed"
+                    target["error"] = text("rules_too_large_for_app", limit=ANTIGRAVITY_RULE_FILE_LIMIT)[:1000]
+                continue
             if updated != current and (updated or path.is_file()):
                 path.parent.mkdir(parents=True, exist_ok=True)
                 atomic_write(path, updated)
@@ -108,6 +123,8 @@ def remove_instruction_rules(args: argparse.Namespace, home: Path) -> bool:
 
     removed = False
     for path in instruction_files(args, ["claude", "codex"], home):
+        if path.parts[-4:] == ANTIGRAVITY_RULES.parts:
+            continue  # the plugin goes whole with the app (sync_disconnect)
         if not path.is_file():
             continue
         try:
