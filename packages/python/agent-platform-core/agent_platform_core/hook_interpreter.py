@@ -34,6 +34,7 @@ from __future__ import annotations
 import copy
 import json
 import os
+import posixpath
 import shlex
 import sys
 from pathlib import PurePosixPath, PureWindowsPath
@@ -63,7 +64,7 @@ def interpreter(python: str | os.PathLike[str] | None = None) -> str:
         raise HookInterpreterError(
             "the hooks' interpreter must be an absolute path (the managed client's own): "
             f"{value or 'none'}; an app runs a hook without a promised PATH")
-    return value if PureWindowsPath(value).drive else os.path.normpath(value)
+    return value if PureWindowsPath(value).drive else posixpath.normpath(value)
 
 
 def shell_word(python: str) -> str:

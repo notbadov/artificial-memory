@@ -200,20 +200,36 @@ def failure_code(error: BaseException) -> str | None:
     return f"unexpected:{type(error).__name__}"[:120]
 
 
+def write_state(target: Path, state: dict[str, Any]) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    descriptor, name = tempfile.mkstemp(prefix=f".{target.stem}.", suffix=".tmp", dir=target.parent)
+    staged = Path(name)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+            json.dump(state, stream)
+        os.chmod(staged, 0o600)
+        # On Windows another hook replacing the same target briefly denies rename access.
+        for attempt in range(6):
+            try:
+                staged.replace(target)
+                return
+            except PermissionError as error:
+                if getattr(error, "winerror", None) not in {5, 32} or attempt == 5:
+                    raise
+                time.sleep(0.01 * (2 ** attempt))
+    finally:
+        staged.unlink(missing_ok=True)
+
+
 def record_failure(home: Path, provider: str, code: str, event_name: str) -> None:
     """Keep the last failure: its code, the event and the time, nothing of the conversation.
     Never raises."""
     try:
-        target = error_path(home, provider)
-        target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        staged = target.with_suffix(".tmp")
-        staged.write_text(json.dumps({
+        write_state(error_path(home, provider), {
             "version": 1, "provider": provider, "code": code, "event": event_name[:40],
             "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             "python": f"{sys.version_info.major}.{sys.version_info.minor}",
-        }), encoding="utf-8")
-        os.chmod(staged, 0o600)
-        staged.replace(target)
+        })
     except BaseException:  # noqa: BLE001 - the trace is a courtesy; the hook still never fails
         pass
 
@@ -283,17 +299,7 @@ class Reporter:
         return value if isinstance(value, dict) and isinstance(value.get("sessionId"), str) else None
 
     def save(self, thread_id: str, state: dict[str, Any]) -> None:
-        self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
-        target = self.path(thread_id)
-        descriptor, name = tempfile.mkstemp(prefix=f".{target.stem}.", suffix=".tmp", dir=self.root)
-        staged = Path(name)
-        try:
-            with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
-                json.dump(state, stream)
-            os.chmod(staged, 0o600)
-            staged.replace(target)
-        finally:
-            staged.unlink(missing_ok=True)
+        write_state(self.path(thread_id), state)
 
     def forget(self, thread_id: str) -> None:
         self.path(thread_id).unlink(missing_ok=True)
@@ -436,7 +442,9 @@ def main(argv: list[str] | None = None) -> int:
     # What the app expects from a hook that has nothing to say.
     answer: dict[str, Any] = {"continue": True} if args.provider == "codex" else {}
     event_name = ""
+    home = None
     try:
+        home = Path.home()
         # PowerShell, which runs Cursor's hooks on Windows, may put a byte order mark before the input.
         event = json.loads(sys.stdin.read().lstrip("\ufeff"))
         if args.provider != "cursor" and runs_inside_cursor(event):
@@ -450,7 +458,6 @@ def main(argv: list[str] | None = None) -> int:
                 answer = {"continue": True}
             thread_id = str(event.get("conversation_id") or "")
             if thread_id and name in CURSOR_EVENTS:
-                home = Path.home()
                 Reporter(args.provider, home, load_identity(args.provider, home)).report(
                     CURSOR_EVENTS[name], thread_id, cursor_position(event) or os.getcwd(), time.time(),
                 )
@@ -459,7 +466,6 @@ def main(argv: list[str] | None = None) -> int:
             thread_id = event.get("conversationId")
             if (event_name in ANTIGRAVITY_EVENTS and isinstance(thread_id, str)
                     and ANTIGRAVITY_CONVERSATION.fullmatch(thread_id)):
-                home = Path.home()
                 context = antigravity_context(event, thread_id, home)
                 Reporter(args.provider, home, load_identity(args.provider, home)).report(
                     ANTIGRAVITY_EVENTS[event_name], thread_id, context["workspace"] if context else "",
@@ -469,15 +475,14 @@ def main(argv: list[str] | None = None) -> int:
             thread_id = str(event.get("session_id") or event.get("thread_id") or "")
             if thread_id and isinstance(event, dict):
                 event_name = str(event.get("hook_event_name", ""))
-                home = Path.home()
                 Reporter(args.provider, home, load_identity(args.provider, home)).report(
                     str(event.get("hook_event_name", "")), thread_id, str(event.get("cwd") or os.getcwd()), time.time(),
                     thread_title(args.provider, event, thread_id, home),
                 )
     except BaseException as error:  # noqa: BLE001 - a hook never fails the person's work, whatever happened
         code = failure_code(error)
-        if code is not None:
-            record_failure(Path.home(), args.provider, code, event_name)
+        if code is not None and home is not None:
+            record_failure(home, args.provider, code, event_name)
     print(json.dumps(answer))
     return 0
 

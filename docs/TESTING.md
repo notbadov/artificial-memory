@@ -7,7 +7,7 @@ Everything here runs in this repository alone, with no account and no network.
 You need Python 3.12 and Node.js 18 or newer.
 
 ```sh
-python -m pip install -r adapters/client/requirements-control-plane.txt
+python -m pip install -r adapters/client/requirements-test.txt
 python tools/run_tests.py unittest discover -s tests -p "test_*.py"
 ```
 
@@ -16,8 +16,8 @@ cd packages/command-line
 node --test
 ```
 
-The first command installs one package, `cryptography`, which the client uses to verify
-signatures. The Python tests take a few minutes: many of them run a whole synchronization of
+The tests use `cryptography` to verify signatures and `backports.zstd` on Python 3.12 to
+read compressed sessions. The Python tests take a few minutes because many run a whole synchronization of
 an installed client against a service made for the test.
 
 `.github/workflows/tests.yml` runs the same commands on macOS, Windows and Linux, the

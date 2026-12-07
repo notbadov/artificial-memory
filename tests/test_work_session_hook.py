@@ -3,6 +3,7 @@ from __future__ import annotations
 import importlib.util
 import io
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -13,6 +14,9 @@ from pathlib import Path
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tools"))
+from test_isolation import sandboxed_environment  # noqa: E402
+
 SOURCE = ROOT / "adapters/common/work_session_hook.py"
 SPEC = importlib.util.spec_from_file_location("work_session_hook", SOURCE)
 HOOK = importlib.util.module_from_spec(SPEC)
@@ -331,7 +335,8 @@ class WorkSessionHookTests(unittest.TestCase):
                             "prompt": "a secret prompt"})
         for provider, answer in (("claude", "{}"), ("codex", '{"continue": true}')):
             completed = subprocess.run([sys.executable, "-S", str(SOURCE), "--provider", provider], input=event,
-                                       capture_output=True, text=True, encoding="utf-8", errors="replace", env={"HOME": str(self.home), "PATH": "/usr/bin:/bin"},
+                                       capture_output=True, text=True, encoding="utf-8", errors="replace",
+                                       env=sandboxed_environment(self.home),
                                        check=False)
             self.assertEqual((completed.returncode, completed.stdout.strip()), (0, answer), completed.stderr)
             trace = self.last_error(provider)
@@ -341,7 +346,8 @@ class WorkSessionHookTests(unittest.TestCase):
             self.assertNotIn("secret prompt", text)
             self.assertNotIn(str(self.home), text)
             path = self.home / ".agent-platform/work-sessions" / provider / "last-error.json"
-            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            if os.name == "posix":
+                self.assertEqual(path.stat().st_mode & 0o777, 0o600)
 
     def test_a_refused_event_leaves_a_trace_and_an_accepted_one_takes_it_away(self) -> None:
         event = json.dumps({"session_id": "t", "hook_event_name": "UserPromptSubmit", "cwd": str(self.repository)})

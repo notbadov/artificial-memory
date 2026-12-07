@@ -35,8 +35,10 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-          cache-dependency-path: adapters/client/requirements-control-plane.txt
-      - run: python -m pip install -r adapters/client/requirements-control-plane.txt
+          cache-dependency-path: |
+            adapters/client/requirements-control-plane.txt
+            adapters/client/requirements-test.txt
+      - run: python -m pip install -r adapters/client/requirements-test.txt
       - name: Client tests
         run: python tools/run_tests.py unittest discover -s tests -p "test_*.py"
   launcher:
